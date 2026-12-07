@@ -36,9 +36,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -331,8 +333,10 @@ fun RuleEditScreen(id: String?, onBack: () -> Unit) {
     var cooldown by rememberSaveable(id) { mutableStateOf("0") }
     var batch by rememberSaveable(id) { mutableStateOf("0") }
     var destinationId by rememberSaveable(id) { mutableStateOf("") }
-    var masks by remember(id) { mutableStateOf<List<MaskRule>>(emptyList()) }
-    var groups by remember(id) { mutableStateOf(listOf(listOf(Condition(Field.BODY, Op.CONTAINS, "")))) }
+    var masks by rememberSaveable(id, stateSaver = RuleMasksSaver) { mutableStateOf<List<MaskRule>>(emptyList()) }
+    var groups by rememberSaveable(id, stateSaver = RuleGroupsSaver) {
+        mutableStateOf(listOf(listOf(Condition(Field.BODY, Op.CONTAINS, ""))))
+    }
     var testNote by remember(id) { mutableStateOf("") }
     var testing by remember(id) { mutableStateOf(false) }
     var testJob by remember(id) { mutableStateOf<Job?>(null) }
@@ -520,6 +524,7 @@ fun RuleEditScreen(id: String?, onBack: () -> Unit) {
         val failText = stringResource(R.string.rules_test_fail)
         val okText = stringResource(R.string.rules_test_ok)
         val badRegexText = stringResource(R.string.rules_bad_regex)
+        val unsupportedRegexText = stringResource(R.string.rules_unsupported_regex)
         NbOutlinedButton(stringResource(R.string.rules_test)) {
             val draft = draftRule(id, name, enabled, priority, messaging, packages, otp, includeBody, stop, cooldown, batch, destinationId, groups, masks)
             testJob?.cancel()
@@ -537,13 +542,9 @@ fun RuleEditScreen(id: String?, onBack: () -> Unit) {
         }
         Spacer(Modifier.height(NbSpacing.md))
         NbButton(stringResource(R.string.rules_save)) {
-            val invalidRegex = groups.flatten().any { cond ->
-                (cond.op == Op.REGEX || cond.op == Op.NOT_REGEX) &&
-                    cond.value.isNotBlank() &&
-                    SafeRegex.validate(cond.value) != null
-            }
-            if (invalidRegex) {
-                testNote = badRegexText
+            val regexError = validateRuleRegexes(groups, masks)
+            if (regexError != null) {
+                testNote = if (regexError == "unsupported_syntax") unsupportedRegexText else badRegexText
                 return@NbButton
             }
             scope.launch {
@@ -700,6 +701,90 @@ internal data class HeaderDraft(
     val keepCipher: ByteArray?,
 )
 
+@Serializable
+private data class SavedHeaderDraft(
+    val id: String,
+    val name: String,
+    val value: String,
+    val secret: Boolean,
+    val keepCipherBase64: String? = null,
+)
+
+internal fun encodeRuleMasks(masks: List<MaskRule>): String =
+    CoreJson.encodeToString(ListSerializer(MaskRule.serializer()), masks)
+
+internal fun decodeRuleMasks(encoded: String): List<MaskRule> =
+    runCatching { CoreJson.decodeFromString(ListSerializer(MaskRule.serializer()), encoded) }.getOrDefault(emptyList())
+
+internal fun encodeRuleGroups(groups: List<List<Condition>>): String =
+    CoreJson.encodeToString(MatchExpr.serializer(), MatchExpr(groups.map { MatchGroup(it) }))
+
+internal fun decodeRuleGroups(encoded: String): List<List<Condition>> =
+    runCatching {
+        CoreJson.decodeFromString(MatchExpr.serializer(), encoded).any.map { it.all }
+    }.getOrDefault(listOf(listOf(Condition(Field.BODY, Op.CONTAINS, ""))))
+
+internal fun encodeHeaderDrafts(headers: List<HeaderDraft>): String {
+    val encoder = java.util.Base64.getEncoder()
+    val saved = headers.map { draft ->
+        SavedHeaderDraft(
+            id = draft.id,
+            name = draft.name,
+            value = draft.value,
+            secret = draft.secret,
+            keepCipherBase64 = draft.keepCipher?.let { encoder.encodeToString(it) },
+        )
+    }
+    return CoreJson.encodeToString(ListSerializer(SavedHeaderDraft.serializer()), saved)
+}
+
+internal fun decodeHeaderDrafts(encoded: String): List<HeaderDraft> {
+    val decoder = java.util.Base64.getDecoder()
+    return runCatching {
+        CoreJson.decodeFromString(ListSerializer(SavedHeaderDraft.serializer()), encoded).map { saved ->
+            HeaderDraft(
+                id = saved.id,
+                name = saved.name,
+                value = saved.value,
+                secret = saved.secret,
+                keepCipher = saved.keepCipherBase64?.let { decoder.decode(it) },
+            )
+        }
+    }.getOrDefault(emptyList())
+}
+
+internal val RuleMasksSaver: Saver<List<MaskRule>, String> = Saver(
+    save = { encodeRuleMasks(it) },
+    restore = { decodeRuleMasks(it) },
+)
+
+internal val RuleGroupsSaver: Saver<List<List<Condition>>, String> = Saver(
+    save = { encodeRuleGroups(it) },
+    restore = { decodeRuleGroups(it) },
+)
+
+internal val HeaderDraftsSaver: Saver<List<HeaderDraft>, String> = Saver(
+    save = { encodeHeaderDrafts(it) },
+    restore = { decodeHeaderDrafts(it) },
+)
+
+internal fun validateRuleRegexes(groups: List<List<Condition>>, masks: List<MaskRule>): String? {
+    for (cond in groups.flatten()) {
+        if ((cond.op == Op.REGEX || cond.op == Op.NOT_REGEX) && cond.value.isNotBlank()) {
+            SafeRegex.validate(cond.value)?.let { return it }
+        }
+    }
+    for (mask in masks) {
+        if (mask.regex.isNotBlank()) {
+            SafeRegex.validate(mask.regex)?.let { return it }
+        }
+    }
+    return null
+}
+
+internal fun validateRuleRegexes(rule: Rule): String? =
+    validateRuleRegexes(rule.match.any.map { it.all }, rule.masks)
+
 @Composable
 fun DestinationsScreen(onBack: () -> Unit, onEdit: (String?) -> Unit) {
     val colors = LocalNbColors.current
@@ -786,7 +871,7 @@ fun WebhookEditor(
     var cap by rememberSaveable(id) { mutableStateOf("60") }
     var timeout by rememberSaveable(id) { mutableStateOf("15000") }
     var template by rememberSaveable(id) { mutableStateOf("") }
-    var headers by remember(id) { mutableStateOf(listOf<HeaderDraft>()) }
+    var headers by rememberSaveable(id, stateSaver = HeaderDraftsSaver) { mutableStateOf(listOf<HeaderDraft>()) }
     var testResult by remember(id) { mutableStateOf<TestConnectionResult>(TestConnectionResult.Idle) }
     var statusMessage by remember(id) { mutableStateOf("") }
     var statusIsError by remember(id) { mutableStateOf(false) }
@@ -794,6 +879,7 @@ fun WebhookEditor(
     var showMore by rememberSaveable(id) { mutableStateOf(false) }
     var savedId by rememberSaveable(id) { mutableStateOf(id) }
     var askDelete by remember { mutableStateOf(false) }
+    var affectedRuleCount by remember { mutableIntStateOf(0) }
     LaunchedEffect(id) {
         if (id != null && !loaded) {
             val row = app.container.db.dao().destination(id) ?: return@LaunchedEffect
@@ -930,6 +1016,9 @@ fun WebhookEditor(
             url = clean
             scope.launch {
                 savedId = persist()
+                if (enabled && paused == null) {
+                    app.container.scheduler.enqueue(0L)
+                }
                 statusMessage = savedText
                 statusIsError = false
                 onPrimaryDone()
@@ -946,6 +1035,7 @@ fun WebhookEditor(
                         val target = savedId ?: return@launch
                         app.container.db.dao().setPaused(target, null)
                         app.container.db.dao().resumeQueue(target, System.currentTimeMillis())
+                        app.container.scheduler.enqueue(0L)
                         paused = null
                     }
                 }
@@ -1034,21 +1124,30 @@ fun WebhookEditor(
             if (savedId != null && stepLabel == null) {
                 Spacer(Modifier.height(NbSpacing.md))
                 NbOutlinedButton(stringResource(R.string.dest_delete), danger = true) {
-                    askDelete = true
+                    val target = savedId ?: return@NbOutlinedButton
+                    scope.launch {
+                        affectedRuleCount = app.container.db.dao().countRulesForDestination(target)
+                        askDelete = true
+                    }
                 }
             }
         },
     )
     if (askDelete) {
+        val deleteBody = if (affectedRuleCount > 0) {
+            stringResource(R.string.dest_delete_confirm_body_count, affectedRuleCount)
+        } else {
+            stringResource(R.string.dest_delete_confirm_body_none)
+        }
         NbConfirmDialog(
             title = stringResource(R.string.dest_delete_confirm_title),
-            body = stringResource(R.string.dest_delete_confirm_body),
+            body = deleteBody,
             confirmLabel = stringResource(R.string.dest_delete),
             onConfirm = {
                 askDelete = false
                 val target = savedId ?: return@NbConfirmDialog
                 scope.launch {
-                    app.container.db.dao().deleteDestination(target)
+                    app.container.db.dao().deleteDestinationAndDetachRules(target)
                     onBack()
                 }
             },

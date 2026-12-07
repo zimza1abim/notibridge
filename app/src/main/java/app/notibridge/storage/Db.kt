@@ -272,6 +272,23 @@ abstract class BridgeDao {
     @Query("DELETE FROM destination WHERE id = :id")
     abstract suspend fun deleteDestination(id: String)
 
+    @Query("SELECT COUNT(*) FROM rule WHERE destinationId = :destinationId")
+    abstract suspend fun countRulesForDestination(destinationId: String): Int
+
+    @Query("UPDATE rule SET enabled = 0, destinationId = '' WHERE destinationId = :destinationId")
+    abstract suspend fun detachAndDisableRulesForDestination(destinationId: String): Int
+
+    @Query("DELETE FROM delivery WHERE destinationId = :destinationId AND status IN ('PENDING', 'RETRY_WAIT', 'SENDING', 'PAUSED')")
+    abstract suspend fun deleteQueuedDeliveriesForDestination(destinationId: String): Int
+
+    @Transaction
+    open suspend fun deleteDestinationAndDetachRules(destinationId: String): Int {
+        val affected = detachAndDisableRulesForDestination(destinationId)
+        deleteQueuedDeliveriesForDestination(destinationId)
+        deleteDestination(destinationId)
+        return affected
+    }
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun upsertApp(row: AppSelectionEntity)
 

@@ -92,7 +92,8 @@
     <string name="rules_test_fail">이 조건에 맞는 최근 알림이 없어요.</string>
     <string name="rules_test_ok">최근 알림 %1$d건과 일치해요.</string>
     <string name="rules_testing">최근 알림으로 테스트 중…</string>
-    <string name="rules_bad_regex">정규식 문법이 잘못되었거나 너무 복잡합니다.</string>
+    <string name="rules_bad_regex">조건 또는 마스킹 정규식 문법이 잘못되었거나 너무 복잡합니다.</string>
+    <string name="rules_unsupported_regex">전방·후방 탐색과 역참조 문법은 안전한 정규식 엔진에서 지원하지 않아요.</string>
     <string name="rules_test">최근 알림으로 테스트</string>
     <string name="rules_add">규칙 추가</string>
     <string name="rules_save">저장</string>
@@ -187,7 +188,9 @@
     <string name="dest_timeout">타임아웃 (ms)</string>
     <string name="dest_delete">웹훅 삭제</string>
     <string name="dest_delete_confirm_title">이 웹훅을 삭제할까요?</string>
-    <string name="dest_delete_confirm_body">이 웹훅을 가리키는 규칙은 다른 웹훅을 지정할 때까지 전송되지 않습니다.</string>
+    <string name="dest_delete_confirm_body">이 웹훅을 가리키는 규칙은 비활성화되고 연결이 해제됩니다.</string>
+    <string name="dest_delete_confirm_body_count">이 웹훅을 사용하는 규칙 %1$d개가 비활성화되고 연결이 해제됩니다. 대기 중인 전송도 함께 정리됩니다.</string>
+    <string name="dest_delete_confirm_body_none">이 웹훅을 사용하는 규칙이 없어요. 대기 중인 전송이 있다면 함께 정리됩니다.</string>
 
     <string name="settings_title">설정</string>
     <string name="settings_theme_row">화면 테마</string>

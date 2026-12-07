@@ -92,7 +92,8 @@
     <string name="rules_test_fail">Nothing matches this condition.</string>
     <string name="rules_test_ok">%1$d matched.</string>
     <string name="rules_testing">Testing recent notifications…</string>
-    <string name="rules_bad_regex">A regex condition is invalid or too complex.</string>
+    <string name="rules_bad_regex">A regex condition or mask is invalid or too complex.</string>
+    <string name="rules_unsupported_regex">Lookaround and backreferences are not supported by the safe regex engine.</string>
     <string name="rules_test">Test with recent notifications</string>
     <string name="rules_add">Add rule</string>
     <string name="rules_save">Save</string>
@@ -187,7 +188,9 @@
     <string name="dest_timeout">Timeout (ms)</string>
     <string name="dest_delete">Delete webhook</string>
     <string name="dest_delete_confirm_title">Delete this webhook?</string>
-    <string name="dest_delete_confirm_body">Rules pointing to this webhook will stop forwarding until you assign another webhook.</string>
+    <string name="dest_delete_confirm_body">Rules pointing to this webhook will be disabled and detached until you assign another webhook.</string>
+    <string name="dest_delete_confirm_body_count">%1$d rule(s) using this webhook will be disabled and detached. Pending deliveries for it will be cleared.</string>
+    <string name="dest_delete_confirm_body_none">No rules currently use this webhook. Pending deliveries for it will be cleared.</string>
 
     <string name="settings_title">Settings</string>
     <string name="settings_theme_row">Appearance</string>

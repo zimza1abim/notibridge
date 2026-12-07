@@ -186,7 +186,7 @@ internal fun hasMissingWebhook(
     if (active.isEmpty()) return false
     val destIds = destinations.mapTo(HashSet()) { it.id }
     if (destIds.isEmpty()) return true
-    return active.all { it.destinationId.isNotBlank() && it.destinationId !in destIds }
+    return active.any { it.destinationId.isNotBlank() && it.destinationId !in destIds }
 }
 
 @Composable
