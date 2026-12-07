@@ -36,13 +36,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
 import app.notibridge.BuildConfig
 import app.notibridge.NotiBridgeApp
 import app.notibridge.R
@@ -88,7 +92,11 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-internal data class InstalledApp(val packageName: String, val label: String)
+internal data class InstalledApp(
+    val packageName: String,
+    val label: String,
+    val icon: ImageBitmap? = null,
+)
 
 @Composable
 fun AppsScreen(
@@ -100,9 +108,15 @@ fun AppsScreen(
     val app = context.applicationContext as NotiBridgeApp
     val scope = rememberCoroutineScope()
     val selected by app.container.db.dao().observeApps().collectAsState(emptyList())
-    var query by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { seedMessaging(app, context) }
-    val installed = remember { loadInstalled(context) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var installed by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
+    var loadingApps by remember { mutableStateOf(true) }
+    var rolePickerFor by remember { mutableStateOf<PickRow?>(null) }
+    LaunchedEffect(Unit) {
+        launch { seedMessaging(app, context) }
+        installed = withContext(Dispatchers.IO) { loadInstalled(context) }
+        loadingApps = false
+    }
     val byPackage = selected.associateBy { it.packageName }
     val shown = installed.filter {
         query.isBlank() || it.label.contains(query, true) || it.packageName.contains(query, true)
@@ -128,6 +142,7 @@ fun AppsScreen(
                 role == "RCS" -> rcs
                 else -> item.packageName
             },
+            icon = item.icon,
         )
     }
     AppPickBody(
@@ -137,17 +152,32 @@ fun AppsScreen(
         query = query,
         onQuery = { query = it },
         rows = rows,
+        loading = loadingApps,
         onToggle = { row, next ->
             scope.launch { toggleApp(app, InstalledApp(row.packageName, row.label), next, row.role) }
         },
-        onRole = { row ->
-            scope.launch { cycleRole(app, InstalledApp(row.packageName, row.label), row.role, row.enabled) }
-        },
+        onPickRole = { row -> rolePickerFor = row },
         showBack = showBack,
         onBack = onBack,
         doneLabel = if (onDone != null) stringResource(R.string.onboard_apps_next) else null,
         onDone = onDone,
     )
+    val target = rolePickerFor
+    if (target != null) {
+        NbRadioSheetPicker(
+            title = target.label,
+            options = listOf(
+                RadioOption("APP", stringResource(R.string.apps_role_app)),
+                RadioOption("MESSAGING", stringResource(R.string.apps_role_sms)),
+                RadioOption("RCS", stringResource(R.string.apps_role_rcs)),
+            ),
+            selected = target.role,
+            onSelect = { nextRole ->
+                scope.launch { setAppRole(app, InstalledApp(target.packageName, target.label), nextRole, target.enabled) }
+            },
+            onDismiss = { rolePickerFor = null },
+        )
+    }
 }
 
 private fun messagingRank(role: String?, packageName: String): Int = when {
@@ -177,7 +207,10 @@ private fun loadInstalled(context: Context): List<InstalledApp> = try {
     pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
         .mapNotNull { info ->
             if (pm.getLaunchIntentForPackage(info.packageName) == null) return@mapNotNull null
-            InstalledApp(info.packageName, pm.getApplicationLabel(info).toString())
+            val icon = runCatching {
+                pm.getApplicationIcon(info).toBitmap(width = 96, height = 96).asImageBitmap()
+            }.getOrNull()
+            InstalledApp(info.packageName, pm.getApplicationLabel(info).toString(), icon)
         }
 } catch (_: Exception) {
     emptyList()
@@ -217,12 +250,7 @@ internal suspend fun toggleApp(app: NotiBridgeApp, item: InstalledApp, enabled: 
     }
 }
 
-private suspend fun cycleRole(app: NotiBridgeApp, item: InstalledApp, role: String, enabled: Boolean) {
-    val next = when (role) {
-        "APP" -> "MESSAGING"
-        "MESSAGING" -> "RCS"
-        else -> "APP"
-    }
+private suspend fun setAppRole(app: NotiBridgeApp, item: InstalledApp, nextRole: String, enabled: Boolean) {
     val dao = app.container.db.dao()
     val existing = dao.app(item.packageName)
     dao.upsertApp(
@@ -230,7 +258,7 @@ private suspend fun cycleRole(app: NotiBridgeApp, item: InstalledApp, role: Stri
             packageName = item.packageName,
             label = item.label,
             enabled = existing?.enabled ?: enabled,
-            role = next,
+            role = nextRole,
             addedAt = existing?.addedAt ?: System.currentTimeMillis(),
         ),
     )

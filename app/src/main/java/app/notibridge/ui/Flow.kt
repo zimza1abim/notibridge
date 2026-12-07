@@ -1,9 +1,11 @@
 package app.notibridge.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,18 +14,26 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.notibridge.R
 import app.notibridge.theme.LocalNbColors
@@ -36,27 +46,28 @@ data class PickRow(
     val role: String,
     val enabled: Boolean,
     val caption: String,
+    val icon: ImageBitmap? = null,
 )
 
 @Composable
 fun AccessStep(onGrant: () -> Unit) {
     val colors = LocalNbColors.current
     Column(
-        Modifier.fillMaxSize().background(colors.paper).padding(horizontal = 24.dp),
+        Modifier.fillMaxSize().background(colors.paper).padding(horizontal = NbSpacing.screenHorizontal),
     ) {
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(NbSpacing.xl))
         Text(stringResource(R.string.onboard_step, 1), style = MaterialTheme.typography.labelMedium, color = colors.ink3)
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(NbSpacing.xl))
         Text(stringResource(R.string.onboard_access_title), style = MaterialTheme.typography.displayLarge, color = colors.ink)
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(NbSpacing.md))
         Text(stringResource(R.string.onboard_access_body), style = MaterialTheme.typography.bodyLarge, color = colors.ink2)
-        Spacer(Modifier.height(36.dp))
+        Spacer(Modifier.height(NbSpacing.xxl))
         LineFlower()
         Spacer(Modifier.weight(1f))
         Text(stringResource(R.string.onboard_access_hint), style = MaterialTheme.typography.labelSmall, color = colors.ink3)
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(NbSpacing.lg))
         NbButton(stringResource(R.string.onboard_access_button), onClick = onGrant)
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(NbSpacing.xl))
     }
 }
 
@@ -68,8 +79,9 @@ fun AppPickBody(
     query: String,
     onQuery: (String) -> Unit,
     rows: List<PickRow>,
+    loading: Boolean = false,
     onToggle: (PickRow, Boolean) -> Unit,
-    onRole: (PickRow) -> Unit,
+    onPickRole: (PickRow) -> Unit,
     showBack: Boolean,
     onBack: () -> Unit,
     doneLabel: String?,
@@ -77,51 +89,116 @@ fun AppPickBody(
 ) {
     val colors = LocalNbColors.current
     Column(
-        Modifier.fillMaxSize().background(colors.paper).padding(horizontal = 24.dp),
+        Modifier.fillMaxSize().background(colors.paper).padding(horizontal = NbSpacing.screenHorizontal),
     ) {
-        if (showBack) BackLink(onBack) else Spacer(Modifier.height(28.dp))
-        if (step != null) {
-            Text(step, style = MaterialTheme.typography.labelMedium, color = colors.ink3)
-            Spacer(Modifier.height(12.dp))
+        if (showBack) {
+            NbTopBar(title = title, onBack = onBack)
+        } else {
+            Spacer(Modifier.height(NbSpacing.xl))
+            if (step != null) {
+                Text(step, style = MaterialTheme.typography.labelMedium, color = colors.ink3)
+                Spacer(Modifier.height(NbSpacing.md))
+            }
+            Text(title, style = MaterialTheme.typography.titleLarge, color = colors.ink)
         }
-        Text(title, style = MaterialTheme.typography.titleLarge, color = colors.ink)
-        Spacer(Modifier.height(8.dp))
+        if (showBack && step != null) {
+            Text(step, style = MaterialTheme.typography.labelMedium, color = colors.ink3)
+            Spacer(Modifier.height(NbSpacing.xs))
+        }
+        Spacer(Modifier.height(NbSpacing.sm))
         Text(lead, style = MaterialTheme.typography.bodyLarge, color = colors.ink2)
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(NbSpacing.md))
         SearchLine(query, onQuery, stringResource(R.string.apps_search))
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            if (rows.isEmpty()) {
-                Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(NbSpacing.xs))
+        if (loading) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = colors.ink)
+            }
+        } else if (rows.isEmpty()) {
+            Column(Modifier.weight(1f)) {
+                Spacer(Modifier.height(NbSpacing.xxl))
                 LineFlower()
             }
-            rows.forEach { item ->
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(
-                        Modifier.weight(1f).clickable { onToggle(item, !item.enabled) },
+        } else {
+            LazyColumn(Modifier.weight(1f)) {
+                itemsIndexed(rows, key = { _, item -> item.packageName }) { index, item ->
+                    val roleText = roleWord(item.role, item.packageName)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .toggleable(
+                                value = item.enabled,
+                                role = Role.Switch,
+                                onValueChange = { next -> onToggle(item, next) },
+                            )
+                            .padding(vertical = NbSpacing.md),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(item.label, color = colors.ink, style = MaterialTheme.typography.bodyLarge)
-                        Text(item.caption, color = colors.ink3, style = MaterialTheme.typography.labelSmall)
+                        if (item.icon != null) {
+                            Image(
+                                bitmap = item.icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)),
+                            )
+                        } else {
+                            Surface(
+                                color = colors.subtle,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        item.label.take(1).uppercase(),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.ink2,
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.width(NbSpacing.md))
+                        Column(Modifier.weight(1f).padding(end = NbSpacing.sm)) {
+                            Text(
+                                item.label,
+                                color = colors.ink,
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                item.caption,
+                                color = colors.ink3,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Surface(
+                            color = colors.subtle,
+                            shape = RoundedCornerShape(4.dp),
+                            border = BorderStroke(1.dp, colors.hairline),
+                            modifier = Modifier
+                                .padding(end = NbSpacing.sm)
+                                .clickable(role = Role.Button, onClickLabel = roleText) { onPickRole(item) },
+                        ) {
+                            Text(
+                                roleText,
+                                color = colors.ink,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = NbSpacing.sm, vertical = NbSpacing.xs),
+                            )
+                        }
+                        NbSwitch(item.enabled, onCheckedChange = null)
                     }
-                    Text(
-                        roleWord(item.role, item.packageName),
-                        color = colors.ink,
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier
-                            .clickable { onRole(item) }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                    )
-                    NbSwitch(item.enabled) { next -> onToggle(item, next) }
+                    if (index != rows.lastIndex) NbDivider()
                 }
+                item { Spacer(Modifier.height(NbSpacing.md)) }
             }
-            Spacer(Modifier.height(12.dp))
         }
         if (onDone != null && doneLabel != null) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(NbSpacing.sm))
             NbButton(doneLabel, onClick = onDone)
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(NbSpacing.lg))
         }
     }
 }
