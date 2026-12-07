@@ -87,6 +87,7 @@ import app.notibridge.storage.BridgeSettings
 import app.notibridge.storage.DestinationEntity
 import app.notibridge.storage.HeaderEntity
 import app.notibridge.storage.RuleEntity
+import app.notibridge.storage.SecretBox
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -737,15 +738,27 @@ internal fun decodeRuleGroups(encoded: String): List<List<Condition>> =
         CoreJson.decodeFromString(MatchExpr.serializer(), encoded).any.map { it.all }
     }.getOrDefault(listOf(listOf(Condition(Field.BODY, Op.CONTAINS, ""))))
 
-internal fun encodeHeaderDrafts(headers: List<HeaderDraft>): String {
+/**
+ * Secret values never go into saved state as plain text. A typed secret is sealed with [seal]
+ * (the Keystore box) and restored as a kept cipher, so rotation keeps it without exposing it.
+ */
+internal fun encodeHeaderDrafts(
+    headers: List<HeaderDraft>,
+    seal: ((String) -> ByteArray)? = null,
+): String {
     val encoder = java.util.Base64.getEncoder()
     val saved = headers.map { draft ->
+        val sealed = if (draft.secret && draft.value.isNotBlank() && seal != null) {
+            runCatching { seal(draft.value) }.getOrNull()
+        } else {
+            null
+        }
         SavedHeaderDraft(
             id = draft.id,
             name = draft.name,
             value = if (draft.secret) "" else draft.value,
             secret = draft.secret,
-            keepCipherBase64 = draft.keepCipher?.let { encoder.encodeToString(it) },
+            keepCipherBase64 = (sealed ?: draft.keepCipher)?.let { encoder.encodeToString(it) },
         )
     }
     return CoreJson.encodeToString(ListSerializer(SavedHeaderDraft.serializer()), saved)
@@ -776,9 +789,27 @@ internal val RuleGroupsSaver: Saver<List<List<Condition>>, String> = Saver(
     restore = { decodeRuleGroups(it) },
 )
 
-internal val HeaderDraftsSaver: Saver<List<HeaderDraft>, String> = Saver(
-    save = { encodeHeaderDrafts(it) },
+internal fun headerDraftsSaver(secrets: SecretBox): Saver<List<HeaderDraft>, String> = Saver(
+    save = { encodeHeaderDrafts(it) { value -> secrets.encryptText(value) } },
     restore = { decodeHeaderDrafts(it) },
+)
+
+/** Keeps a secret text field across rotation as a Keystore cipher, never as plain text. */
+internal fun sealedTextSaver(secrets: SecretBox): Saver<String, String> = Saver(
+    save = { value ->
+        if (value.isEmpty()) {
+            ""
+        } else {
+            runCatching { java.util.Base64.getEncoder().encodeToString(secrets.encryptText(value)) }.getOrDefault("")
+        }
+    },
+    restore = { saved ->
+        if (saved.isEmpty()) {
+            ""
+        } else {
+            runCatching { secrets.decryptText(java.util.Base64.getDecoder().decode(saved)) }.getOrDefault("")
+        }
+    },
 )
 
 internal fun validateRuleRegexes(groups: List<List<Condition>>, masks: List<MaskRule>): String? {
@@ -886,15 +917,16 @@ fun WebhookEditor(
     var presetChoice by rememberSaveable(id) { mutableStateOf("custom") }
     var mode by rememberSaveable(id) { mutableStateOf("bearer") }
     var headerName by rememberSaveable(id) { mutableStateOf("X-Api-Key") }
-    var keyInput by remember { mutableStateOf("") }
+    val sealedText = remember(app) { sealedTextSaver(app.container.secrets) }
+    var keyInput by rememberSaveable(id, stateSaver = sealedText) { mutableStateOf("") }
     var hmacOn by rememberSaveable(id) { mutableStateOf(false) }
-    var hmacSecret by remember { mutableStateOf("") }
+    var hmacSecret by rememberSaveable(id, stateSaver = sealedText) { mutableStateOf("") }
     var hmacStored by rememberSaveable(id) { mutableStateOf(false) }
     var cooldown by rememberSaveable(id) { mutableStateOf("0") }
     var cap by rememberSaveable(id) { mutableStateOf("60") }
     var timeout by rememberSaveable(id) { mutableStateOf("15000") }
     var template by rememberSaveable(id) { mutableStateOf("") }
-    var headers by rememberSaveable(id, stateSaver = HeaderDraftsSaver) { mutableStateOf(listOf<HeaderDraft>()) }
+    var headers by rememberSaveable(id, stateSaver = remember(app) { headerDraftsSaver(app.container.secrets) }) { mutableStateOf(listOf<HeaderDraft>()) }
     var testResult by remember(id) { mutableStateOf<TestConnectionResult>(TestConnectionResult.Idle) }
     var statusMessage by remember(id) { mutableStateOf("") }
     var statusIsError by remember(id) { mutableStateOf(false) }

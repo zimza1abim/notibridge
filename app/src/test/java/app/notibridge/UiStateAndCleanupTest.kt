@@ -30,6 +30,8 @@ import app.notibridge.ui.encodeRuleMasks
 import app.notibridge.ui.hasEnabledAppsWithoutActiveRules
 import app.notibridge.ui.hasMissingWebhook
 import app.notibridge.ui.saveDestination
+import app.notibridge.ui.sealedTextSaver
+import androidx.compose.runtime.saveable.SaverScope
 import app.notibridge.ui.validateRuleRegexes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -154,6 +156,25 @@ class UiStateAndCleanupTest {
         assertEquals("", restored[1].value)
         assertArrayEquals(authCipher, restored[1].keepCipher)
         assertEquals("prod", restored[2].value)
+    }
+
+    @Test
+    fun typedSecretsSurviveRotationAsCipherAndSaveTheTypedValue() = runBlocking {
+        val secrets = app.container.secrets
+        val headers = listOf(
+            HeaderDraft("h-typed", "X-Api-Key", "typed-before-rotation", secret = true, keepCipher = null),
+        )
+        val encoded = encodeHeaderDrafts(headers) { value -> secrets.encryptText(value) }
+        assertFalse(encoded.contains("typed-before-rotation"))
+        val restored = decodeHeaderDrafts(encoded)
+        assertEquals("", restored[0].value)
+        assertEquals("typed-before-rotation", secrets.decryptText(restored[0].keepCipher!!))
+
+        val textSaver = sealedTextSaver(secrets)
+        val savedKey = with(textSaver) { SaverScope { true }.save("hmac-typed-secret") }!!
+        assertFalse(savedKey.contains("hmac-typed-secret"))
+        assertEquals("hmac-typed-secret", textSaver.restore(savedKey))
+        assertEquals("", with(textSaver) { SaverScope { true }.save("") })
     }
 
     @Test
