@@ -1,65 +1,229 @@
 # NotiBridge
 
-NotiBridge reads SMS, RCS, and app notifications with Android's notification listener and forwards them to HTTPS webhooks according to the apps and rules you choose. The package name is `app.notibridge` and the version is 0.1.0. The UI supports English and Korean (`values-ko`) and follows the system theme by default.
+> Forward Android notifications — SMS, RCS, and any app you choose — to your own HTTPS webhooks.
 
-Notification bodies are encrypted and stored only on the device. There is no telemetry. Only HTTPS URLs are accepted.
+NotiBridge listens to notifications through Android's notification listener, filters them with your rules, and delivers them to one or more webhooks with retries, signing, and an encrypted local queue.
 
-## Build
+| | |
+|---|---|
+| **Package** | `app.notibridge` |
+| **Version** | 0.1.0 |
+| **Platform** | Android 14+ (`minSdk 34`, `targetSdk 36`) |
+| **Languages** | English, Korean |
+| **Distribution** | Sideloaded APK (not on Google Play) |
+
+---
+
+## Contents
+
+- [Highlights](#highlights)
+- [Privacy & Security](#privacy--security)
+- [Getting Started](#getting-started)
+- [Using the App](#using-the-app)
+- [Webhooks](#webhooks)
+- [Payload Format](#payload-format)
+- [Rules](#rules)
+- [Architecture](#architecture)
+- [Building & Testing](#building--testing)
+- [Permissions](#permissions)
+- [License](#license)
+
+---
+
+## Highlights
+
+- 📨 **Any notification source**: SMS, RCS, and any installed app you turn on.
+- 🎯 **Rules**: conditions with AND/OR groups, OTP handling (mask, pass, or drop), custom masks, cooldowns, and per-rule routing.
+- 🔁 **Reliable delivery**: persistent queue, exponential backoff, idempotency keys, hourly caps, and quiet hours.
+- 🔐 **Signed requests**: optional HMAC-SHA256 signature on every delivery.
+- 🩺 **Diagnostics**: checks for notification access, listener connection, battery optimization, network, and the queue in one place.
+- 🌗 **Modern UI**: Jetpack Compose, light and dark themes, bottom navigation.
+
+## Privacy & Security
+
+| Area | What NotiBridge does |
+|---|---|
+| **Storage** | Notification bodies are encrypted with an Android Keystore AES-GCM key and kept only on the device. They are deleted after the retention period (1, 7, or 30 days). |
+| **Network** | Only `https://` webhook URLs are accepted. There is no telemetry and no third-party server. |
+| **Secrets** | Webhook keys, secret headers, and HMAC secrets are stored encrypted. They are never exported, and are sealed with the Keystore key even while the screen rotates. |
+| **Screens** | Screens that show notification content or credentials use `FLAG_SECURE`, which blocks screenshots and the recents preview. |
+| **Regex** | User regexes run on [RE2J](https://github.com/google/re2j) (linear time). Lookaround, backreferences, and nested quantifiers are rejected, so a rule cannot hang the app. |
+| **Fail-closed masking** | If a mask rule cannot run, the whole body is replaced with `[MASKED]` instead of being sent in plain text. |
+
+## Getting Started
+
+### 1. Install
+
+Download or build `app-debug.apk` and install it on your device.
+
+> [!NOTE]
+> On sideloaded installs, Android may block notification access until you enable **Allow restricted settings** in *App info → ⋮ (top-right menu)*.
+
+### 2. Complete onboarding (3 steps)
+
+| Step | Screen | What to do |
+|:---:|---|---|
+| 1 | **Notification access** | Tap **Open notification access** and enable NotiBridge. When you come back, the app moves to the next step automatically. |
+| 2 | **Apps** | Detected SMS/RCS apps start enabled. Turn on any other apps, or tap an app's badge to set its type (**General / SMS / RCS**). |
+| 3 | **Webhook** | Pick a preset (**Custom** or **Grok Bot**), enter the HTTPS URL and an optional key, choose how the key is sent, tap **Send test**, then **Start**. |
+
+### 3. Recommended after setup
+
+- Allow the local status notification (`POST_NOTIFICATIONS`) when prompted.
+- On Samsung / One UI, open **Settings → Diagnostics → Battery** and set NotiBridge to **Unrestricted** so Doze does not delay deliveries.
+
+## Using the App
+
+The bottom bar has four tabs:
+
+| Tab | Purpose |
+|---|---|
+| **Home** | Forwarding status (`On` / `Off` / `Not connected`), a master switch, counters for **Today / Pending / Failed**, the last delivery time, error banners, and shortcuts to Webhook, Apps, and Rules. |
+| **Activity** | A timeline of sent, pending, failed, filtered, and duplicate events. Open an event to see each delivery attempt (time, HTTP code, latency, response snippet), reveal the body, or retry. |
+| **Apps** | Search installed apps, turn forwarding on or off, and set each app's type. |
+| **Settings** | Theme, body retention, retry count, body exclusion, quiet hours, import/export, diagnostics, and license info. |
+
+System back gestures and the top-bar back button work on every screen. Navigation state and form input survive rotation and theme changes.
+
+## Webhooks
+
+You can add several webhooks and route each rule to a different one.
+
+**Authentication**
+
+| Mode | Header sent |
+|---|---|
+| Bearer | `Authorization: Bearer <key>` |
+| Custom header name | `<your header>: <key>` |
+| Custom headers | Any header names and values you define |
+
+**Advanced options**: name, HTTP method (`POST` / `PUT` / `PATCH`), hourly cap (default 60), send interval, timeout, custom headers, HMAC signing, body template, and an enable toggle.
+
+**Headers on every delivery**
+
+```http
+Idempotency-Key: <ULID>
+X-NB-Event-Id: <ULID>
+X-NB-Timestamp: <unix seconds>
+X-NB-Signature: v1=<hex HMAC-SHA256 of "timestamp.body">   # when HMAC is enabled
+```
+
+**Failure handling**
+
+- Network errors, timeouts, `408`, `429`, and `5xx` are retried with exponential backoff, up to the configured attempt count and within 24 hours.
+- Redirects (`3xx`) and permanent client errors are not retried.
+- `401` / `403` **pauses** the webhook. Fix the key and tap **Resume webhook** to send the queued items.
+- Over the hourly cap, extra events are combined into a single **Summary** event without the body.
+- Deleting a webhook drops its queued items and detaches its rules. Detached rules then send to the default active webhook.
+
+## Payload Format
+
+The default body uses schema `notibridge/1`. You can replace it with a custom template that uses `{{field}}` tokens.
+
+```json
+{
+  "schema": "notibridge/1",
+  "event_id": "01JF8Z6Q3W9K4T2N7XH5R1BCDE",
+  "kind": "sms",
+  "source": {
+    "package": "com.google.android.apps.messaging",
+    "app_label": "Messages",
+    "category": "msg",
+    "conversation_key": "..."
+  },
+  "sender": "Bank",
+  "title": "Bank",
+  "body": "Your code is ******",
+  "body_truncated": false,
+  "posted_at": "2026-12-08T09:41:02+09:00",
+  "posted_at_ms": 1796686862000,
+  "captured_at_ms": 1796686862050,
+  "sent_at_ms": 1796686862300,
+  "attempt": 1,
+  "flags": { "otp_detected": true, "masked": true, "content_hidden_by_os": false, "delayed": false },
+  "rule": { "id": "...", "name": "All of Messages" },
+  "device": { "name": "Pixel 9", "app_version": "0.1.0", "android_sdk": 36 }
+}
+```
+
+`kind` is one of `sms`, `rcs`, or `app_notification`.
+
+## Rules
+
+Turning on an app creates an **All of {app}** rule, with OTP codes masked by default. You can edit or add rules from **Home → Rules**.
+
+| Setting | Behavior |
+|---|---|
+| **Conditions** | Match on package, sender, title, body, category, channel ID, or conversation, using equals, contains, starts/ends with, regex, and their negations. Conditions in a group are ANDed; groups are ORed. |
+| **OTP handling** | **Mask** the code, **pass** it through, or **drop** the notification. |
+| **Custom masks** | Regex find/replace applied to the body before sending. |
+| **Exclude body** | Send metadata only. |
+| **Cooldown** | Drop repeat matches inside the window. |
+| **Delay before sending** | Delay the first attempt without merging events. |
+| **Destination** | The webhook this rule sends to. |
+
+> [!TIP]
+> Webhook **send interval** and **quiet hours** delay delivery but never drop events. Rule **cooldown** does drop them.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A[NotificationListener] --> B[Normalizer]
+    B --> C[RuleEngine]
+    C -->|match| D[(Room DB<br/>encrypted queue)]
+    C -->|no match| F[Filtered log]
+    D --> E[Deliverer<br/>WorkManager]
+    E -->|HTTPS| W[Webhook]
+```
+
+| Module | Contents |
+|---|---|
+| `:core` | Pure Kotlin: `Normalizer`, `RuleEngine`, `SafeRegex` (RE2J), `OtpMasker`, `Dedupe`, `Payload` / HMAC, `Backoff`, `Ulid` |
+| `:app` | Android: `capture/` (listener), `pipeline/`, `delivery/` (OkHttp + WorkManager), `storage/` (Room, DataStore, `SecretBox`), `health/`, `ui/` (Compose), `theme/` |
+
+**Stack**: Kotlin 2.0, Jetpack Compose (Material 3), Room, WorkManager, OkHttp, DataStore, kotlinx.serialization, RE2J.
+
+## Building & Testing
+
+### Requirements
 
 - JDK 17
 - Android SDK 36, build-tools 36.0.0
-- Put `sdk.dir` in `local.properties` (gitignored)
+- `sdk.dir` in `local.properties` (gitignored)
+
+### Commands
 
 ```bash
+# Unit tests for the pure Kotlin core
 ./gradlew :core:test
+
+# Debug APK + Android unit tests (Robolectric)
 ./gradlew :app:assembleDebug :app:testDebugUnitTest
+
+# Lint
+./gradlew :app:lintDebug
 ```
 
-The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. Build outputs and APKs are not committed.
+The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Build outputs and APKs are not committed.
 
-`targetSdk` is 36 (`minSdk` is 34).
+### What the tests cover
 
-## Install & First Run (3 steps)
+- **`:core:test`**: rule evaluation, RE2J validation and fail-closed masking, dedupe keys, normalization, payload and HMAC, backoff limits.
+- **`:app:testDebugUnitTest`**: end-to-end capture and delivery, onboarding order, URL and header validation, multi-rule body isolation, scheduling and cancellation, webhook deletion cleanup, import transactions, rotation state and secret sealing, navigation and `FLAG_SECURE` policy.
 
-This app is sideloaded directly via APK (not distributed on Google Play). Because it is a sideloaded personal notification bridge, it declares `QUERY_ALL_PACKAGES` (to list installed apps the user can forward) and `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (so the user can optionally exempt NotiBridge from OEM Doze restrictions via Diagnostics).
+## Permissions
 
-1. Install `app-debug.apk` and open NotiBridge.
-2. **Step 1 / 3 — Notification access**: Tap **Open notification access** and enable NotiBridge. On sideloaded installs, Android may require enabling **Allow restricted settings** from App info (top-right menu) first. Returning to NotiBridge advances to Step 2 automatically once access is granted.
-3. **Step 2 / 3 — Apps**: Detected SMS/RCS apps start enabled. Turn them off, turn on additional apps, or tap an app's type badge to choose **General / SMS / RCS**, then tap **Next**.
-4. **Step 3 / 3 — Webhook**: Pick a preset (**Custom** or **Grok Bot**), enter the HTTPS URL and optional key, choose where the key is sent (**Authorization: Bearer**, **Custom header name**, or **Custom headers**), optionally tap **Send test**, and tap **Start**. Any rules created in Step 2 automatically attach to the newly saved webhook.
-5. After reaching **Home**, grant the optional local status notification permission (`POST_NOTIFICATIONS`) if prompted, and open **Settings → Diagnostics → Battery** to set NotiBridge to **Unrestricted** on Samsung/One UI devices.
+| Permission | Why |
+|---|---|
+| Notification listener | Read notifications from the apps you enable. |
+| `INTERNET` | Send to your webhooks. |
+| `POST_NOTIFICATIONS` | Show the local status notification and failure alerts. |
+| `QUERY_ALL_PACKAGES` | List installed apps so you can pick which ones to forward (sideload only). |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Optional Doze exemption, requested from Diagnostics. |
 
-## Home & Navigation
+## License
 
-- **Home** displays the live forwarding status (`On` / `Off` / `Not connected`), three live counters (**Today**, **Pending**, **Failed**), last delivery time, error banner (including missing-webhook warnings), and a direct **View diagnostics** shortcut whenever disconnected or failing.
-- System back gestures and top-bar back buttons pop the screen stack across every screen, and navigation state is preserved across rotation and theme changes.
+The bundled font is **Pretendard 1.3.9**, licensed under the SIL Open Font License 1.1. See `NOTICE-PRETENDARD.txt`, `app/src/main/assets/licenses/`, or the in-app **About** screen.
 
-## Webhook
-
-- Open **Webhook** from Home to view, edit, add multiple webhooks, or delete a webhook (with confirmation).
-- Presets separate service-specific defaults (**Grok Bot**: `Authorization: Bearer`, `POST`) from **Custom** webhooks.
-- URLs and headers are validated before saving (`https://` with valid host; ASCII header names without spaces or colons; ASCII header values).
-- **Advanced** exposes Name, HTTP method (`POST` / `PUT` / `PATCH`), hourly cap (default 60), send interval (cooldown), timeout, custom headers, HMAC (`X-NB-Signature: v1=...`), body template, and enable toggle.
-- Every delivery includes `Idempotency-Key` and `X-NB-Event-Id` (ULID) and `X-NB-Timestamp`. The default JSON schema is `notibridge/1` (`sms`, `rcs`, `app_notification`).
-- A 401 or 403 pauses that webhook; fix the key and tap **Resume webhook** to continue its queue.
-- Past the hourly cap, overflow items are summarized into one **Summary** event without the body.
-
-## Apps, Rules & Cooldowns
-
-- Turning on an app creates an `All of {app}` rule (OTP masked by default).
-- Each matched rule stores its own policy-applied encrypted body per delivery (OTP mask / pass / drop, body exclusion, custom masks).
-- **Rule cooldown** drops repeat matches during the cooldown window.
-- **Webhook send interval** and **quiet hours** delay delivery without dropping events.
-- **Rule delay before sending** delays the first attempt and does not merge events.
-
-## Tests
-
-```bash
-./gradlew :core:test
-./gradlew :app:assembleDebug :app:testDebugUnitTest
-```
-
-- `:core:test` covers rule evaluation, bounded regex timeout & LRU caching (`SafeRegex`), dedupe keys, normalization, payload/HMAC, and backoff limits.
-- `:app:testDebugUnitTest` (Robolectric + JVM) covers end-to-end capture & delivery, onboarding order, invalid URL/header handling, multi-rule body policy isolation, in-flight scheduling & HTTP cancellation, async rule testing, navigation/security policy, and Activity JOIN queries.
-
-The font is Pretendard 1.3.9 (OFL 1.1, viewable on the About screen and in `app/src/main/assets/licenses/`).
+Design and review notes are in [`docs/`](docs/).
