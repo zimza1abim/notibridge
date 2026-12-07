@@ -75,7 +75,9 @@ open class NotiBridgeApp : Application(), Configuration.Provider {
 
     companion object {
         fun createContainer(app: Application, secrets: SecretBox): AppContainer {
-            val db = Room.databaseBuilder(app, AppDb::class.java, "notibridge.db").build()
+            val db = Room.databaseBuilder(app, AppDb::class.java, "notibridge.db")
+                .addMigrations(AppDb.MIGRATION_1_2)
+                .build()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val settings = SettingsStore(app, scope)
             val http = AtomicReference(

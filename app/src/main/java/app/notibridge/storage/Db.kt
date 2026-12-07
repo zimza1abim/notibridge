@@ -1,5 +1,6 @@
 package app.notibridge.storage
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -11,6 +12,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "destination")
@@ -133,6 +136,9 @@ data class DeliveryEntity(
     val createdAt: Long,
     val updatedAt: Long,
     val ignoreAge: Boolean,
+    val bodyCipher: ByteArray? = null,
+    @ColumnInfo(defaultValue = "0") val masked: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val truncated: Boolean = false,
 )
 
 @Entity(
@@ -390,7 +396,23 @@ abstract class BridgeDao {
         )
         """,
     )
-    abstract suspend fun forgetBodies(cutoff: Long)
+    abstract suspend fun forgetEventBodies(cutoff: Long)
+
+    @Query(
+        """
+        UPDATE delivery SET bodyCipher = NULL
+        WHERE bodyCipher IS NOT NULL
+        AND status NOT IN ('PENDING', 'RETRY_WAIT', 'SENDING', 'PAUSED')
+        AND eventId IN (SELECT id FROM event WHERE postedAt < :cutoff)
+        """,
+    )
+    abstract suspend fun forgetDeliveryBodies(cutoff: Long)
+
+    @Transaction
+    open suspend fun forgetBodies(cutoff: Long) {
+        forgetEventBodies(cutoff)
+        forgetDeliveryBodies(cutoff)
+    }
 
     @Query("DELETE FROM delivery_attempt WHERE at < :cutoff")
     abstract suspend fun forgetAttempts(cutoff: Long)
@@ -423,9 +445,19 @@ abstract class BridgeDao {
         WatermarkEntity::class,
         FilteredLogEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class AppDb : RoomDatabase() {
     abstract fun dao(): BridgeDao
+
+    companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE delivery ADD COLUMN bodyCipher BLOB")
+                db.execSQL("ALTER TABLE delivery ADD COLUMN masked INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE delivery ADD COLUMN truncated INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+    }
 }

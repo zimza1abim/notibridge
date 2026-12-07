@@ -179,6 +179,7 @@ class Pipeline(
             )
             val deliveries = actionable.map { (item, destId) ->
                 val delay = item.rule.batchWindowSec.coerceAtLeast(0) * 1_000L
+                val deliveryBodyCipher = if (item.body.isEmpty()) ByteArray(0) else secrets.encryptText(item.body)
                 DeliveryEntity(
                     id = Ulid.generate(now),
                     eventId = eventId,
@@ -192,6 +193,9 @@ class Pipeline(
                     createdAt = now,
                     updatedAt = now,
                     ignoreAge = false,
+                    bodyCipher = deliveryBodyCipher,
+                    masked = item.masked,
+                    truncated = item.truncated,
                 )
             }
             val fresh = dao.insertFresh(event, deliveries)

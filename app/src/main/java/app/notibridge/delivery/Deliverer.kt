@@ -278,8 +278,17 @@ class Deliverer(
         deviceName: String,
         excludeBody: Boolean,
     ): ByteArray {
+        val hasDeliveryBody = delivery.bodyCipher != null
         val stored = when {
             excludeBody -> ""
+            hasDeliveryBody -> {
+                val bytes = delivery.bodyCipher!!
+                if (bytes.isEmpty()) "" else try {
+                    secrets.decryptText(bytes)
+                } catch (_: Exception) {
+                    ""
+                }
+            }
             event.bodyCipher == null -> ""
             else -> try {
                 secrets.decryptText(event.bodyCipher)
@@ -287,6 +296,8 @@ class Deliverer(
                 ""
             }
         }
+        val maskedFlag = if (hasDeliveryBody) delivery.masked else event.masked
+        val truncatedFlag = if (hasDeliveryBody) delivery.truncated else event.truncated
         val kind = when (event.kind) {
             "sms" -> EventKind.SMS
             "rcs" -> EventKind.RCS
@@ -302,13 +313,13 @@ class Deliverer(
             sender = event.sender,
             title = event.title,
             body = stored,
-            bodyTruncated = event.truncated,
+            bodyTruncated = truncatedFlag,
             postedAtMs = event.postedAt,
             capturedAtMs = event.capturedAt,
             sentAtMs = now,
             attempt = delivery.attemptCount + 1,
             otpDetected = event.otpDetected,
-            masked = event.masked,
+            masked = maskedFlag,
             contentHiddenByOs = event.hiddenByOs,
             ruleId = delivery.ruleId,
             ruleName = dao.rule(delivery.ruleId)?.name ?: delivery.ruleId,
@@ -332,7 +343,7 @@ class Deliverer(
                 "app.package" to event.packageName,
                 "app.label" to event.appLabel,
                 "flags.otp_detected" to event.otpDetected.toString(),
-                "flags.masked" to event.masked.toString(),
+                "flags.masked" to maskedFlag.toString(),
                 "rule.name" to input.ruleName,
                 "device.name" to input.deviceName,
             ),
