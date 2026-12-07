@@ -34,4 +34,39 @@ object Dedupe {
         val digest = MessageDigest.getInstance("SHA-256").digest(material.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
     }
+
+    /** Content-only hash used for general notification last-seen comparison per sbnKey. */
+    fun contentHash(
+        packageName: String,
+        conversationKey: String,
+        sender: String,
+        title: String,
+        body: String,
+    ): String {
+        val material = listOf(
+            packageName,
+            conversationKey,
+            sender.trim(),
+            title.trim(),
+            normalizeBody(body),
+        ).joinToString("\u001f")
+        val digest = MessageDigest.getInstance("SHA-256").digest(material.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    /** Exact-timestamp event key without fixed 30s time buckets. */
+    fun exactKey(
+        packageName: String,
+        conversationKey: String,
+        sender: String,
+        body: String,
+        postedAtMs: Long,
+    ): String = key(
+        packageName = packageName,
+        conversationKey = conversationKey,
+        sender = sender,
+        body = body,
+        postedAtMs = postedAtMs,
+        windowMs = 0L,
+    )
 }
