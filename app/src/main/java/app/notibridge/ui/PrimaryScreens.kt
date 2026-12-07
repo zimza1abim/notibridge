@@ -323,7 +323,7 @@ private fun ActivityRow(row: TimelineRow, now: Long, onClick: () -> Unit) {
     val colors = LocalNbColors.current
     val bodyText = when (row.kind) {
         "duplicate" -> stringResource(R.string.activity_dup_line)
-        "otp_drop", "no_match", "no_destination", "not_allowed" -> stringResource(R.string.activity_filtered_line)
+        "otp_drop", "no_match", "no_destination", "destination_disabled", "not_allowed" -> stringResource(R.string.activity_filtered_line)
         else -> row.body
     }
     Row(

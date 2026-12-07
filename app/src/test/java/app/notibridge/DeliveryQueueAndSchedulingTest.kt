@@ -16,6 +16,7 @@ import app.notibridge.storage.DeliveryEntity
 import app.notibridge.storage.DestinationEntity
 import app.notibridge.storage.EventEntity
 import app.notibridge.storage.RuleEntity
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -213,6 +214,52 @@ class DeliveryQueueAndSchedulingTest {
         val payload = Json.parseToJsonElement(req.body.readUtf8()).jsonObject
         assertEquals("Verification code [OTP]", payload["body"]!!.jsonPrimitive.content)
         assertEquals("r-high", payload["rule"]!!.jsonObject["id"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun disabledWebhookRuleAndFallbackDoNotEnqueuePendingAndLogDestinationDisabled() = runBlocking {
+        val dao = app.container.db.dao()
+        dao.upsertDestination(dest("dest-off", server.url("/off").toString(), enabled = false))
+        dao.upsertApp(AppSelectionEntity("com.example.bank", "Bank", true, "APP", 1_000L))
+        // Rule explicitly targeting disabled webhook + rule relying on default fallback.
+        dao.upsertRule(rule("r-explicit-off", priority = 20, otpPolicy = "pass", destId = "dest-off"))
+        dao.upsertRule(rule("r-fallback-off", priority = 10, otpPolicy = "pass", destId = ""))
+        app.container.settings.setCaptureEnabled(true)
+
+        val now = System.currentTimeMillis()
+        app.container.pipeline.onPosted(
+            RawNotification(
+                packageName = "com.example.bank",
+                appLabel = "Bank",
+                sbnKey = "k-off-1",
+                postTimeMs = now,
+                isGroupSummary = false,
+                category = "msg",
+                channelId = "ch",
+                title = "Bank",
+                text = "While disabled",
+                bigText = null,
+                textLines = null,
+                ticker = null,
+                messages = null,
+                messagingStyle = false,
+            ),
+        )
+
+        // No delivery queued; recorded as destination_disabled.
+        assertEquals(0, server.requestCount)
+        assertEquals(0, dao.observePending().first())
+        val events = dao.observeEvents().first()
+        assertEquals(1, events.size)
+        assertEquals("destination_disabled", events.single().filterReason)
+        assertTrue(dao.deliveriesFor(events.single().id).isEmpty())
+        val filteredLogs = dao.observeFiltered().first()
+        assertTrue(filteredLogs.any { it.reason == "destination_disabled" })
+
+        // Re-enabling webhook must NOT retroactively flood old notifications.
+        dao.upsertDestination(dest("dest-off", server.url("/off").toString(), enabled = true))
+        app.container.deliverer.run()
+        assertEquals(0, server.requestCount)
     }
 
     private fun dest(id: String, url: String, enabled: Boolean) = DestinationEntity(

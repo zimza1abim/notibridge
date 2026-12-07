@@ -131,9 +131,9 @@ class Pipeline(
             return
         }
         val rules = dao.rules().mapNotNull { it.toCoreOrNull(json) }
-        val defaultDestinationId = dao.destinations().let { list ->
-            list.firstOrNull { it.enabled }?.id ?: list.firstOrNull()?.id
-        }.orEmpty()
+        val destinations = dao.destinations()
+        val destById = destinations.associateBy { it.id }
+        val defaultDestinationId = destinations.firstOrNull { it.enabled }?.id.orEmpty()
         val lastMatch = HashMap<String, Long?>()
         if (rules.any { it.cooldownSec > 0 }) {
             dao.lastRuleMatches().forEach { row -> lastMatch[row.ruleId] = row.lastPostedAt }
@@ -190,15 +190,28 @@ class Pipeline(
                 lastMatchAtMs = { ruleId -> lastMatch[ruleId] },
                 forceExcludeBody = settings.current().excludeBody,
             )
+            var disabledDestHit = false
             val actionable = evaluated.mapNotNull { item ->
                 if (item.dropped) return@mapNotNull null
                 val destId = item.rule.destinationId.ifBlank { defaultDestinationId }
-                if (destId.isBlank()) null else item to destId
+                if (destId.isBlank()) {
+                    if (destinations.isNotEmpty() && destinations.none { it.enabled }) {
+                        disabledDestHit = true
+                    }
+                    return@mapNotNull null
+                }
+                val dest = destById[destId]
+                if (dest != null && !dest.enabled) {
+                    disabledDestHit = true
+                    return@mapNotNull null
+                }
+                item to destId
             }.distinctBy { (_, destId) -> destId }
             if (actionable.isEmpty()) {
                 val reason = when {
                     evaluated.any { it.dropped } -> "otp_drop"
                     evaluated.isEmpty() -> "no_match"
+                    disabledDestHit -> "destination_disabled"
                     else -> "no_destination"
                 }
                 val filteredEvent = buildFilteredEvent(raw, allowed, message, incoming.kind, dedupeKey, reason, evaluated.firstOrNull(), now)
