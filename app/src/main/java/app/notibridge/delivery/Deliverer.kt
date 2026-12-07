@@ -10,6 +10,7 @@ import app.notibridge.R
 import app.notibridge.core.Backoff
 import app.notibridge.core.DestinationLimits
 import app.notibridge.core.EventKind
+import app.notibridge.core.OtpMasker
 import app.notibridge.core.PayloadBuilder
 import app.notibridge.core.PayloadInput
 import app.notibridge.core.SendOutcome
@@ -335,6 +336,11 @@ class Deliverer(
         }
         val maskedFlag = if (hasDeliveryBody) delivery.masked else event.masked
         val truncatedFlag = if (hasDeliveryBody) delivery.truncated else event.truncated
+        val ruleRow = dao.rule(delivery.ruleId)
+        val maskMeta = ruleRow?.otpPolicy == "mask" || (ruleRow == null && maskedFlag)
+        val otpContext = "${event.title}\n${event.sender}\n$stored"
+        val effectiveTitle = if (maskMeta) OtpMasker.mask(event.title, otpContext) else event.title
+        val effectiveSender = if (maskMeta) OtpMasker.mask(event.sender, otpContext) else event.sender
         val kind = when (event.kind) {
             "sms" -> EventKind.SMS
             "rcs" -> EventKind.RCS
@@ -347,8 +353,8 @@ class Deliverer(
             appLabel = event.appLabel,
             category = event.category,
             conversationKey = event.conversationKey,
-            sender = event.sender,
-            title = event.title,
+            sender = effectiveSender,
+            title = effectiveTitle,
             body = stored,
             bodyTruncated = truncatedFlag,
             postedAtMs = event.postedAt,
@@ -359,7 +365,7 @@ class Deliverer(
             masked = maskedFlag,
             contentHiddenByOs = event.hiddenByOs,
             ruleId = delivery.ruleId,
-            ruleName = dao.rule(delivery.ruleId)?.name ?: delivery.ruleId,
+            ruleName = ruleRow?.name ?: delivery.ruleId,
             deviceName = deviceName.ifBlank { android.os.Build.MODEL ?: "android" },
             appVersion = BuildConfig.VERSION_NAME,
             androidSdk = android.os.Build.VERSION.SDK_INT,
@@ -372,8 +378,8 @@ class Deliverer(
             mapOf(
                 "event.id" to event.id,
                 "event.kind" to event.kind,
-                "event.sender" to event.sender,
-                "event.title" to event.title,
+                "event.sender" to effectiveSender,
+                "event.title" to effectiveTitle,
                 "event.body" to stored,
                 "event.posted_at" to Instant.ofEpochMilli(event.postedAt).toString(),
                 "event.posted_at_ms" to event.postedAt.toString(),

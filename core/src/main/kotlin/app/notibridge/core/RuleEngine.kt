@@ -73,27 +73,55 @@ object RuleEngine {
 
     fun apply(rule: Rule, incoming: Incoming, forceExcludeBody: Boolean): Evaluated {
         val original = incoming.body
-        val otp = OtpMasker.detected(original)
+        val context = buildString {
+            append(incoming.title)
+            append('\n')
+            append(incoming.sender)
+            append('\n')
+            append(original)
+        }
+        val otp = OtpMasker.detected(original, context) ||
+            OtpMasker.detected(incoming.title, context) ||
+            OtpMasker.detected(incoming.sender, context)
         if (rule.otpPolicy == OtpPolicy.DROP && otp) {
-            return Evaluated(rule, "", otpDetected = true, masked = false, dropped = true, truncated = false)
+            return Evaluated(
+                rule = rule,
+                body = "",
+                otpDetected = true,
+                masked = false,
+                dropped = true,
+                truncated = false,
+                title = incoming.title,
+                sender = incoming.sender,
+            )
         }
         var body = original
+        var title = incoming.title
+        var sender = incoming.sender
         var masked = false
         if (rule.otpPolicy == OtpPolicy.MASK && otp) {
-            val next = OtpMasker.mask(body)
-            masked = next != body
-            body = next
+            val nextBody = OtpMasker.mask(body, context)
+            val nextTitle = OtpMasker.mask(title, context)
+            val nextSender = OtpMasker.mask(sender, context)
+            if (nextBody != body || nextTitle != title || nextSender != sender) masked = true
+            body = nextBody
+            title = nextTitle
+            sender = nextSender
         }
+        var truncated = body.length > BODY_LIMIT
         for (mask in rule.masks) {
+            if (body.length > SafeRegex.MAX_INPUT) truncated = true
             val next = SafeRegex.replace(mask.regex, body, mask.replace)
             if (next != body) masked = true
             body = next
         }
         if (!rule.includeBody || forceExcludeBody) {
             body = ""
+            truncated = false
+        } else if (body.length > BODY_LIMIT) {
+            truncated = true
+            body = SafeRegex.clipSafely(body, BODY_LIMIT)
         }
-        val truncated = body.length > BODY_LIMIT
-        if (truncated) body = body.take(BODY_LIMIT)
         return Evaluated(
             rule = rule,
             body = body,
@@ -101,6 +129,8 @@ object RuleEngine {
             masked = masked,
             dropped = false,
             truncated = truncated,
+            title = title,
+            sender = sender,
         )
     }
 }

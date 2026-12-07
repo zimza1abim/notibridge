@@ -51,9 +51,20 @@ object SafeRegex {
         override fun toString(): String = inner.toString()
     }
 
+    /** Clips [text] to at most [maxLength] UTF-16 code units without splitting a surrogate pair. */
+    fun clipSafely(text: String, maxLength: Int): String {
+        if (text.length <= maxLength) return text
+        if (maxLength <= 0) return ""
+        var end = maxLength
+        if (Character.isHighSurrogate(text[end - 1])) {
+            end -= 1
+        }
+        return text.substring(0, end)
+    }
+
     fun test(pattern: String, input: String, caseSensitive: Boolean): RegexOutcome {
         val compiled = compileOrNull(pattern, caseSensitive) ?: return RegexOutcome.GAVE_UP
-        val clipped = input.take(MAX_INPUT)
+        val clipped = clipSafely(input, MAX_INPUT)
         val bounded = BoundedCharSequence(clipped, System.nanoTime() + TIMEOUT_MS * 1_000_000L)
         return try {
             if (compiled.matcher(bounded).find()) RegexOutcome.YES else RegexOutcome.NO
@@ -65,7 +76,7 @@ object SafeRegex {
     }
 
     fun replace(pattern: String, input: String, replacement: String): String {
-        val clipped = input.take(MAX_INPUT)
+        val clipped = clipSafely(input, MAX_INPUT)
         val compiled = compileOrNull(pattern, caseSensitive = true) ?: return clipped
         val bounded = BoundedCharSequence(clipped, System.nanoTime() + TIMEOUT_MS * 1_000_000L)
         return try {

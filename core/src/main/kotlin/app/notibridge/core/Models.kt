@@ -113,6 +113,8 @@ data class Evaluated(
     val masked: Boolean,
     val dropped: Boolean,
     val truncated: Boolean,
+    val title: String = "",
+    val sender: String = "",
 )
 
 enum class DeliveryStatus {
