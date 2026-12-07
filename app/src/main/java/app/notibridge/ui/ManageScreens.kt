@@ -22,8 +22,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -63,6 +66,7 @@ import app.notibridge.core.TemplateRenderer
 import app.notibridge.core.Ulid
 import app.notibridge.delivery.WebhookRequests
 import app.notibridge.theme.LocalNbColors
+import app.notibridge.pipeline.RecentRing
 import app.notibridge.pipeline.toCoreOrNull
 import app.notibridge.storage.AppSelectionEntity
 import app.notibridge.storage.BridgeSettings
@@ -70,7 +74,10 @@ import app.notibridge.storage.DestinationEntity
 import app.notibridge.storage.HeaderEntity
 import app.notibridge.storage.RuleEntity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -284,6 +291,8 @@ fun RuleEditScreen(id: String?, onBack: () -> Unit) {
     var destinationId by remember { mutableStateOf("") }
     var groups by remember { mutableStateOf(listOf(listOf(Condition(Field.BODY, Op.CONTAINS, "")))) }
     var testNote by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+    var testJob by remember { mutableStateOf<Job?>(null) }
     if (!loaded) {
         loaded = true
         if (id != null) {
@@ -402,7 +411,17 @@ fun RuleEditScreen(id: String?, onBack: () -> Unit) {
         TextLink(stringResource(R.string.rules_add_or)) {
             groups = groups + listOf(listOf(Condition(Field.BODY, Op.CONTAINS, "")))
         }
-        if (testNote.isNotBlank()) {
+        if (testing) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.ink,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.rules_testing), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
+            }
+        } else if (testNote.isNotBlank()) {
             Text(testNote, color = colors.ink, style = MaterialTheme.typography.bodyLarge)
         }
         val failText = stringResource(R.string.rules_test_fail)
@@ -410,20 +429,18 @@ fun RuleEditScreen(id: String?, onBack: () -> Unit) {
         val badRegexText = stringResource(R.string.rules_bad_regex)
         TextLink(stringResource(R.string.rules_test)) {
             val draft = draftRule(id, name, enabled, priority, messaging, packages, otp, includeBody, stop, cooldown, batch, destinationId, groups)
-            val hits = app.container.recent.snapshot().count { sample ->
-                val incoming = Incoming(
-                    packageName = sample.packageName,
-                    title = sample.title,
-                    sender = sample.sender,
-                    body = sample.body,
-                    category = sample.category,
-                    channelId = sample.channelId,
-                    isConversation = sample.isConversation,
-                    kind = sample.kind,
-                )
-                RuleEngine.evaluate(listOf(draft), incoming, System.currentTimeMillis()).isNotEmpty()
+            testJob?.cancel()
+            testing = true
+            var launched: Job? = null
+            launched = scope.launch {
+                try {
+                    val hits = evaluateRuleAgainstRecent(draft, app.container.recent)
+                    testNote = if (hits == 0) failText else okText.format(hits)
+                } finally {
+                    if (testJob == launched) testing = false
+                }
             }
-            testNote = if (hits == 0) failText else okText.format(hits)
+            testJob = launched
         }
         Spacer(Modifier.height(12.dp))
         NbButton(stringResource(R.string.rules_save)) {
@@ -487,6 +504,34 @@ private fun opLabel(op: Op): String = when (op) {
     Op.ENDS -> stringResource(R.string.op_ends)
     Op.REGEX -> stringResource(R.string.op_regex)
     Op.NOT_REGEX -> stringResource(R.string.op_not_regex)
+}
+
+internal suspend fun evaluateRuleAgainstRecent(
+    draft: Rule,
+    recent: RecentRing,
+    nowMs: Long = System.currentTimeMillis(),
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    onEvaluateSample: () -> Unit = {},
+): Int = withContext(dispatcher) {
+    var hits = 0
+    for (sample in recent.snapshot()) {
+        ensureActive()
+        onEvaluateSample()
+        val incoming = Incoming(
+            packageName = sample.packageName,
+            title = sample.title,
+            sender = sample.sender,
+            body = sample.body,
+            category = sample.category,
+            channelId = sample.channelId,
+            isConversation = sample.isConversation,
+            kind = sample.kind,
+        )
+        if (RuleEngine.evaluate(listOf(draft), incoming, nowMs).isNotEmpty()) {
+            hits++
+        }
+    }
+    hits
 }
 
 private fun draftRule(

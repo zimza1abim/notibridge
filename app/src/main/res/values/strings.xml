@@ -123,6 +123,7 @@
     <string name="rules_empty">No rules yet. Turning on an app creates an all-notifications rule for it.</string>
     <string name="rules_test_fail">Nothing matches this condition.</string>
     <string name="rules_test_ok">%1$d matched.</string>
+    <string name="rules_testing">Testing recent notifications…</string>
     <string name="rules_bad_regex">A regex condition is invalid or too complex.</string>
     <string name="rules_test">Test with recent notifications</string>
     <string name="rules_add">Add rule</string>
