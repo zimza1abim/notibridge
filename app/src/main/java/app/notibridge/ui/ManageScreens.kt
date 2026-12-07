@@ -79,7 +79,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-private data class InstalledApp(val packageName: String, val label: String)
+internal data class InstalledApp(val packageName: String, val label: String)
 
 @Composable
 fun AppsScreen(
@@ -174,7 +174,7 @@ private fun loadInstalled(context: Context): List<InstalledApp> = try {
     emptyList()
 }
 
-private suspend fun toggleApp(app: NotiBridgeApp, item: InstalledApp, enabled: Boolean, role: String) {
+internal suspend fun toggleApp(app: NotiBridgeApp, item: InstalledApp, enabled: Boolean, role: String) {
     val dao = app.container.db.dao()
     val existing = dao.app(item.packageName)
     dao.upsertApp(
@@ -539,7 +539,7 @@ private fun packagesOf(rule: RuleEntity): List<String> = try {
     emptyList()
 }
 
-private data class HeaderDraft(
+internal data class HeaderDraft(
     val id: String,
     val name: String,
     val value: String,
@@ -818,7 +818,7 @@ private fun stripTokens(template: String): String =
 private fun <T> List<T>.replace(index: Int, block: (T) -> T): List<T> =
     mapIndexed { i, item -> if (i == index) block(item) else item }
 
-private suspend fun saveDestination(
+internal suspend fun saveDestination(
     app: NotiBridgeApp,
     id: String?,
     name: String,
@@ -909,6 +909,7 @@ private suspend fun saveDestination(
             ),
         )
     }
+    dao.attachDefaultDestination(destId)
     return destId
 }
 

@@ -31,6 +31,8 @@
     <string name="nav_dest">Webhook</string>
     <string name="nav_dest_sub">URL, key, headers</string>
     <string name="home_error">Last error · %1$s</string>
+    <string name="home_no_webhook_sub">Rules are active, but no webhook is set</string>
+    <string name="home_no_webhook_error">No webhook configured. Add a webhook to forward notifications.</string>
     <string name="onboard_step">%1$d / 3</string>
     <string name="onboard_access_title">Allow notifications</string>
     <string name="onboard_access_body">Notifications from other apps have to be read before they can be sent.</string>

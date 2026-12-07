@@ -207,6 +207,9 @@ abstract class BridgeDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun upsertRule(row: RuleEntity)
 
+    @Query("UPDATE rule SET destinationId = :destinationId WHERE TRIM(destinationId) = ''")
+    abstract suspend fun attachDefaultDestination(destinationId: String): Int
+
     @Query("DELETE FROM rule WHERE id = :id")
     abstract suspend fun deleteRule(id: String)
 

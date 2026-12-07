@@ -83,6 +83,9 @@ class Pipeline(
         }
         if (messages.isEmpty()) return
         val rules = dao.rules().mapNotNull { it.toCoreOrNull(json) }
+        val defaultDestinationId = dao.destinations().let { list ->
+            list.firstOrNull { it.enabled }?.id ?: list.firstOrNull()?.id
+        }.orEmpty()
         val now = System.currentTimeMillis()
         var queued = false
         for (message in messages) {
@@ -128,7 +131,11 @@ class Pipeline(
                 lastMatchAtMs = { ruleId -> lastMatch[ruleId] },
                 forceExcludeBody = settings.current().excludeBody,
             )
-            val actionable = evaluated.filter { !it.dropped && it.rule.destinationId.isNotBlank() }
+            val actionable = evaluated.mapNotNull { item ->
+                if (item.dropped) return@mapNotNull null
+                val destId = item.rule.destinationId.ifBlank { defaultDestinationId }
+                if (destId.isBlank()) null else item to destId
+            }
             if (actionable.isEmpty()) {
                 val reason = when {
                     evaluated.any { it.dropped } -> "otp_drop"
@@ -139,7 +146,7 @@ class Pipeline(
                 if (!kept) filtered(raw.packageName, "duplicate", message.body.length)
                 continue
             }
-            val primary = actionable.first()
+            val primary = actionable.first().first
             val eventId = Ulid.generate(now)
             val cipher = if (primary.body.isEmpty()) null else secrets.encryptText(primary.body)
             val event = EventEntity(
@@ -170,13 +177,13 @@ class Pipeline(
                 truncated = primary.truncated,
                 filterReason = null,
             )
-            val deliveries = actionable.map { item ->
+            val deliveries = actionable.map { (item, destId) ->
                 val delay = item.rule.batchWindowSec.coerceAtLeast(0) * 1_000L
                 DeliveryEntity(
                     id = Ulid.generate(now),
                     eventId = eventId,
                     ruleId = item.rule.id,
-                    destinationId = item.rule.destinationId,
+                    destinationId = destId,
                     status = "PENDING",
                     attemptCount = 0,
                     nextAttemptAt = now + delay,

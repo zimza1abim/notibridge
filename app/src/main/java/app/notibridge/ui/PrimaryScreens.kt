@@ -47,7 +47,9 @@ import app.notibridge.NotiBridgeApp
 import app.notibridge.delivery.WebhookRequests
 import app.notibridge.R
 import app.notibridge.storage.DeliveryEntity
+import app.notibridge.storage.DestinationEntity
 import app.notibridge.storage.EventEntity
+import app.notibridge.storage.RuleEntity
 import app.notibridge.theme.LocalNbColors
 import app.notibridge.theme.MetricStyle
 import kotlinx.coroutines.launch
@@ -67,8 +69,10 @@ fun HomeScreen(onOpen: (Screen) -> Unit) {
     val dead by app.container.db.dao().observeLatestDead().collectAsState(null)
     val events by app.container.db.dao().observeEvents().collectAsState(emptyList())
     val destinations by app.container.db.dao().observeDestinations().collectAsState(emptyList())
+    val rules by app.container.db.dao().observeRules().collectAsState(emptyList())
     val connected = settings.listenerConnected
     val on = settings.captureEnabled
+    val missingWebhook = hasMissingWebhook(rules, destinations)
     var listenerOn by remember { mutableStateOf(listenerEnabled(context)) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -86,17 +90,20 @@ fun HomeScreen(onOpen: (Screen) -> Unit) {
     val sub = when {
         !on -> stringResource(R.string.home_paused)
         !connected || !listenerOn -> stringResource(R.string.home_lost_sub)
+        missingWebhook -> stringResource(R.string.home_no_webhook_sub)
         else -> stringResource(R.string.home_reading)
     }
     val lastText = last?.let { stringResource(R.string.home_last, relativeTime(it)) }
         ?: stringResource(R.string.home_last_none)
     val showError = dead != null && (last == null || dead!!.updatedAt > last!!)
-    val errorText = if (showError) {
-        val reason = WebhookRequests.reason(dead!!.lastHttpCode, dead!!.lastErrorClass)
-        val code = dead!!.lastHttpCode?.let { " ($it)" }.orEmpty()
-        stringResource(R.string.home_error, reason + code)
-    } else {
-        null
+    val errorText = when {
+        missingWebhook -> stringResource(R.string.home_no_webhook_error)
+        showError -> {
+            val reason = WebhookRequests.reason(dead!!.lastHttpCode, dead!!.lastErrorClass)
+            val code = dead!!.lastHttpCode?.let { " ($it)" }.orEmpty()
+            stringResource(R.string.home_error, reason + code)
+        }
+        else -> null
     }
     val queue = if (pending > 100) stringResource(R.string.home_queue_warn) else null
     val hidden = if (!settings.hiddenHintShown && events.any { it.hiddenByOs }) {
@@ -106,7 +113,7 @@ fun HomeScreen(onOpen: (Screen) -> Unit) {
     }
     HomePane(
         word = word,
-        wordYellow = on && connected && listenerOn && colors.dark,
+        wordYellow = on && connected && listenerOn && !missingWebhook && colors.dark,
         sub = sub,
         on = on,
         onToggle = { enabled -> scope.launch { app.container.settings.setCaptureEnabled(enabled) } },
@@ -125,12 +132,23 @@ fun HomeScreen(onOpen: (Screen) -> Unit) {
     )
 }
 
-private fun openWebhook(destinations: List<app.notibridge.storage.DestinationEntity>, onOpen: (Screen) -> Unit) {
+private fun openWebhook(destinations: List<DestinationEntity>, onOpen: (Screen) -> Unit) {
     when (destinations.size) {
         0 -> onOpen(Screen.DestinationEdit(null))
         1 -> onOpen(Screen.DestinationEdit(destinations.first().id))
         else -> onOpen(Screen.Destinations)
     }
+}
+
+internal fun hasMissingWebhook(
+    rules: List<RuleEntity>,
+    destinations: List<DestinationEntity>,
+): Boolean {
+    val active = rules.filter { it.enabled }
+    if (active.isEmpty()) return false
+    val destIds = destinations.mapTo(HashSet()) { it.id }
+    if (destIds.isEmpty()) return true
+    return active.all { it.destinationId.isNotBlank() && it.destinationId !in destIds }
 }
 
 @Composable
