@@ -5,95 +5,120 @@ import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.notibridge.NotiBridgeApp
-import app.notibridge.delivery.WebhookRequests
 import app.notibridge.R
+import app.notibridge.delivery.WebhookRequests
 import app.notibridge.storage.DeliveryEntity
 import app.notibridge.storage.DestinationEntity
 import app.notibridge.storage.EventEntity
+import app.notibridge.storage.EventStatusRow
+import app.notibridge.storage.FilteredLogEntity
 import app.notibridge.storage.RuleEntity
 import app.notibridge.theme.LocalNbColors
-import app.notibridge.theme.MetricStyle
+import app.notibridge.theme.NbSpacing
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Composable
 fun HomeScreen(onOpen: (Screen) -> Unit) {
-    val colors = LocalNbColors.current
     val context = LocalContext.current
     val app = context.applicationContext as NotiBridgeApp
     val scope = rememberCoroutineScope()
+    val dao = app.container.db.dao()
+    val todayStart = remember { startOfToday() }
     val settings by app.container.settings.flow.collectAsState(app.container.settings.current())
-    val pending by app.container.db.dao().observePending().collectAsState(0)
-    val last by app.container.db.dao().observeLastSuccess().collectAsState(null)
-    val dead by app.container.db.dao().observeLatestDead().collectAsState(null)
-    val events by app.container.db.dao().observeEvents().collectAsState(emptyList())
-    val destinations by app.container.db.dao().observeDestinations().collectAsState(emptyList())
-    val rules by app.container.db.dao().observeRules().collectAsState(emptyList())
+    val todayCount by dao.observeSentSince(todayStart).collectAsState(0)
+    val pending by dao.observePending().collectAsState(0)
+    val deadCount by dao.observeDead().collectAsState(0)
+    val last by dao.observeLastSuccess().collectAsState(null)
+    val dead by dao.observeLatestDead().collectAsState(null)
+    val events by dao.observeEvents().collectAsState(emptyList())
+    val destinations by dao.observeDestinations().collectAsState(emptyList())
+    val rules by dao.observeRules().collectAsState(emptyList())
     val connected = settings.listenerConnected
     val on = settings.captureEnabled
     val missingWebhook = hasMissingWebhook(rules, destinations)
     var listenerOn by remember { mutableStateOf(listenerEnabled(context)) }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            now = System.currentTimeMillis()
+        }
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) listenerOn = listenerEnabled(context)
+            if (event == Lifecycle.Event.ON_RESUME) {
+                listenerOn = listenerEnabled(context)
+                now = System.currentTimeMillis()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    val disconnected = on && (!connected || !listenerOn)
     val word = when {
         !on -> stringResource(R.string.home_off)
-        !connected || !listenerOn -> stringResource(R.string.home_lost)
+        disconnected -> stringResource(R.string.home_lost)
         else -> stringResource(R.string.home_on)
     }
     val sub = when {
         !on -> stringResource(R.string.home_paused)
-        !connected || !listenerOn -> stringResource(R.string.home_lost_sub)
+        disconnected -> stringResource(R.string.home_lost_sub)
         missingWebhook -> stringResource(R.string.home_no_webhook_sub)
         else -> stringResource(R.string.home_reading)
     }
-    val lastText = last?.let { stringResource(R.string.home_last, relativeTime(it)) }
+    val lastText = last?.let { stringResource(R.string.home_last, relativeTime(it, now)) }
         ?: stringResource(R.string.home_last_none)
     val showError = dead != null && (last == null || dead!!.updatedAt > last!!)
     val errorText = when {
@@ -111,14 +136,26 @@ fun HomeScreen(onOpen: (Screen) -> Unit) {
     } else {
         null
     }
+    val needsDiagnostics = disconnected || deadCount > 0 || showError || missingWebhook
     HomePane(
         word = word,
-        wordYellow = on && connected && listenerOn && !missingWebhook && colors.dark,
+        activeHealthy = on && connected && listenerOn && !missingWebhook,
+        dangerStatus = disconnected || missingWebhook,
         sub = sub,
         on = on,
         onToggle = { enabled -> scope.launch { app.container.settings.setCaptureEnabled(enabled) } },
-        lastSent = listOfNotNull(lastText, queue, hidden).joinToString("\n"),
+        todayCount = todayCount,
+        pendingCount = pending,
+        failedCount = deadCount,
+        lastSent = listOfNotNull(lastText, queue).joinToString("\n"),
+        hiddenHint = hidden,
+        onDismissHidden = { scope.launch { app.container.settings.setHiddenHintShown() } },
         error = errorText,
+        onDiagnostics = if (needsDiagnostics) {
+            { onOpen(Screen.Diagnostics) }
+        } else {
+            null
+        },
         onWebhook = { openWebhook(destinations, onOpen) },
         onApps = { onOpen(Screen.Apps) },
         onRules = { onOpen(Screen.Rules) },
@@ -132,11 +169,11 @@ fun HomeScreen(onOpen: (Screen) -> Unit) {
     )
 }
 
-private fun openWebhook(destinations: List<DestinationEntity>, onOpen: (Screen) -> Unit) {
-    when (destinations.size) {
-        0 -> onOpen(Screen.DestinationEdit(null))
-        1 -> onOpen(Screen.DestinationEdit(destinations.first().id))
-        else -> onOpen(Screen.Destinations)
+internal fun openWebhook(destinations: List<DestinationEntity>, onOpen: (Screen) -> Unit) {
+    if (destinations.isEmpty()) {
+        onOpen(Screen.DestinationEdit(null))
+    } else {
+        onOpen(Screen.Destinations)
     }
 }
 
@@ -159,7 +196,7 @@ fun OnboardingScreen(onFinished: () -> Unit) {
     val settings by app.container.settings.flow.collectAsState(app.container.settings.current())
     val destinations by app.container.db.dao().observeDestinations().collectAsState(emptyList())
     var listenerOn by remember { mutableStateOf(listenerEnabled(context)) }
-    var step by remember {
+    var step by rememberSaveable {
         mutableIntStateOf(
             when {
                 !listenerEnabled(context) -> 1
@@ -167,6 +204,9 @@ fun OnboardingScreen(onFinished: () -> Unit) {
                 else -> 3
             },
         )
+    }
+    BackHandler(enabled = step > 1) {
+        step = (step - 1).coerceAtLeast(1)
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -182,7 +222,8 @@ fun OnboardingScreen(onFinished: () -> Unit) {
     when (step) {
         1 -> AccessStep(onGrant = { openListenerSettings(context) })
         2 -> AppsScreen(
-            showBack = false,
+            showBack = true,
+            onBack = { step = 1 },
             onDone = {
                 scope.launch {
                     app.container.settings.setAppsPicked(true)
@@ -219,52 +260,55 @@ data class TimelineRow(
 )
 
 @Composable
-fun ActivityScreen(onOpen: (String) -> Unit) {
+fun ActivityScreen(onBack: () -> Unit = {}, onOpen: (String) -> Unit) {
     val colors = LocalNbColors.current
     val context = LocalContext.current
     val app = context.applicationContext as NotiBridgeApp
-    val events by app.container.db.dao().observeEvents().collectAsState(emptyList())
+    val eventRows by app.container.db.dao().observeEventsWithStatus().collectAsState(emptyList())
     val filtered by app.container.db.dao().observeFiltered().collectAsState(emptyList())
-    val rows = remember(events, filtered) {
-        buildRows(app, events, filtered)
+    var rows by remember { mutableStateOf<List<TimelineRow>>(emptyList()) }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            now = System.currentTimeMillis()
+        }
+    }
+    LaunchedEffect(eventRows, filtered) {
+        rows = withContext(Dispatchers.Default) {
+            buildRows(app, eventRows, filtered)
+        }
     }
     Column(
         Modifier
             .fillMaxSize()
             .background(colors.paper)
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = NbSpacing.screenHorizontal),
     ) {
-        Spacer(Modifier.height(28.dp))
-        Text(stringResource(R.string.activity_kicker), style = MaterialTheme.typography.labelMedium, color = colors.ink2)
-        Spacer(Modifier.height(8.dp))
-        Text(stringResource(R.string.activity_title), style = MaterialTheme.typography.titleLarge, color = colors.ink)
+        NbTopBar(title = stringResource(R.string.activity_title), onBack = onBack)
         if (rows.isEmpty()) {
-            Spacer(Modifier.height(72.dp))
+            Spacer(Modifier.height(NbSpacing.xxl))
             Text(stringResource(R.string.activity_empty_title), style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(NbSpacing.sm))
             Text(stringResource(R.string.activity_empty_body), style = MaterialTheme.typography.bodyLarge, color = colors.ink2)
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(NbSpacing.xl))
             LineFlower()
         } else {
-            Spacer(Modifier.height(28.dp))
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                rows.forEachIndexed { index, row ->
-                    ActivityRow(row) { row.eventId?.let(onOpen) }
-                    if (index != rows.lastIndex) {
-                        Box(Modifier.fillMaxWidth().height(1.dp).background(colors.hairline))
-                    }
+            LazyColumn(Modifier.weight(1f)) {
+                itemsIndexed(rows, key = { _, row -> row.id }) { index, row ->
+                    ActivityRow(row, now) { row.eventId?.let(onOpen) }
+                    if (index != rows.lastIndex) NbDivider()
                 }
-                Spacer(Modifier.height(24.dp))
+                item { Spacer(Modifier.height(NbSpacing.xl)) }
             }
         }
     }
 }
 
 @Composable
-private fun ActivityRow(row: TimelineRow, onClick: () -> Unit) {
+private fun ActivityRow(row: TimelineRow, now: Long, onClick: () -> Unit) {
     val colors = LocalNbColors.current
-    val kind = if (row.eventId != null) activityKind(row.eventId, row.kind) else row.kind
-    val bodyText = when (kind) {
+    val bodyText = when (row.kind) {
         "duplicate" -> stringResource(R.string.activity_dup_line)
         "otp_drop", "no_match", "no_destination", "not_allowed" -> stringResource(R.string.activity_filtered_line)
         else -> row.body
@@ -272,11 +316,11 @@ private fun ActivityRow(row: TimelineRow, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(enabled = row.eventId != null, onClick = onClick)
-            .padding(vertical = 18.dp),
+            .clickable(enabled = row.eventId != null, role = Role.Button, onClickLabel = row.sender.ifBlank { row.app }, onClick = onClick)
+            .padding(vertical = NbSpacing.lg),
         verticalAlignment = Alignment.Top,
     ) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+        Column(Modifier.weight(1f).padding(end = NbSpacing.md)) {
             Text(row.app, style = MaterialTheme.typography.labelSmall, color = colors.ink3)
             Spacer(Modifier.height(2.dp))
             Text(
@@ -290,16 +334,16 @@ private fun ActivityRow(row: TimelineRow, onClick: () -> Unit) {
                 Text(
                     bodyText,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = colors.ink,
+                    color = colors.ink2,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
         Column(horizontalAlignment = Alignment.End) {
-            Text(relativeTime(row.at), style = MaterialTheme.typography.labelSmall, color = colors.ink3)
-            Spacer(Modifier.height(6.dp))
-            when (kind) {
+            Text(relativeTime(row.at, now), style = MaterialTheme.typography.labelSmall, color = colors.ink3)
+            Spacer(Modifier.height(NbSpacing.xs))
+            when (row.kind) {
                 "sent" -> SentChip()
                 "failed" -> Text(stringResource(R.string.status_failed), color = colors.danger, style = MaterialTheme.typography.labelMedium)
                 "pending" -> Text(stringResource(R.string.status_pending), color = colors.ink2, style = MaterialTheme.typography.labelMedium)
@@ -316,12 +360,12 @@ private fun SentChip() {
     val colors = LocalNbColors.current
     Surface(
         color = colors.mint,
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
-        border = if (colors.dark) null else BorderStroke(1.5.dp, colors.ink),
+        shape = RoundedCornerShape(8.dp),
+        border = if (colors.dark) null else BorderStroke(1.5.dp, colors.accentBorder),
     ) {
         Text(
             stringResource(R.string.chip_sent),
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = NbSpacing.xs),
             style = MaterialTheme.typography.labelMedium,
             color = colors.onAccent,
         )
@@ -334,43 +378,53 @@ fun ActivityDetailScreen(id: String, onBack: () -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext as NotiBridgeApp
     val scope = rememberCoroutineScope()
-    val events by app.container.db.dao().observeEvents().collectAsState(emptyList())
-    val event = events.firstOrNull { it.id == id }
+    var event by remember(id) { mutableStateOf<EventEntity?>(null) }
     val deliveries by app.container.db.dao().observeDeliveriesFor(id).collectAsState(emptyList())
-    var revealed by remember { mutableStateOf(false) }
+    var revealed by rememberSaveable(id) { mutableStateOf(false) }
+    var body by remember(id) { mutableStateOf("") }
+    LaunchedEffect(id) {
+        event = app.container.db.dao().event(id)
+    }
+    LaunchedEffect(event?.bodyCipher, revealed) {
+        val cipher = event?.bodyCipher
+        body = if (!revealed || cipher == null) {
+            ""
+        } else {
+            withContext(Dispatchers.Default) {
+                runCatching { app.container.secrets.decryptText(cipher) }.getOrDefault("")
+            }
+        }
+    }
     Column(
         Modifier
             .fillMaxSize()
             .background(colors.paper)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = NbSpacing.screenHorizontal),
     ) {
-        Spacer(Modifier.height(8.dp))
-        BackLink(onBack)
-        if (event == null) return@Column
-        Spacer(Modifier.height(16.dp))
-        Text(event.appLabel, style = MaterialTheme.typography.labelSmall, color = colors.ink3)
-        Text(event.sender, style = MaterialTheme.typography.titleLarge, color = colors.ink)
-        Spacer(Modifier.height(12.dp))
-        val body = remember(event.bodyCipher, revealed) {
-            if (!revealed || event.bodyCipher == null) "" else {
-                runCatching { app.container.secrets.decryptText(event.bodyCipher) }.getOrDefault("")
-            }
-        }
+        NbTopBar(title = stringResource(R.string.activity_detail), onBack = onBack)
+        val current = event ?: return@Column
+        Spacer(Modifier.height(NbSpacing.md))
+        Text(current.appLabel, style = MaterialTheme.typography.labelSmall, color = colors.ink3)
+        Text(current.sender.ifBlank { current.title }, style = MaterialTheme.typography.titleLarge, color = colors.ink)
+        Spacer(Modifier.height(NbSpacing.md))
         if (revealed) {
             Text(body, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
             TextLink(stringResource(R.string.activity_hide)) { revealed = false }
         } else {
             TextLink(stringResource(R.string.activity_reveal)) { revealed = true }
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(NbSpacing.xl))
+        NbDivider()
+        Spacer(Modifier.height(NbSpacing.md))
         Text(stringResource(R.string.activity_attempts), style = MaterialTheme.typography.labelMedium, color = colors.ink2)
         deliveries.forEach { delivery ->
             AttemptBlock(delivery)
+            NbDivider()
         }
         val retryable = deliveries.any { it.status == "DEAD" }
         if (retryable) {
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(NbSpacing.lg))
             NbButton(stringResource(R.string.activity_retry), onClick = {
                 scope.launch {
                     val now = System.currentTimeMillis()
@@ -390,7 +444,7 @@ fun ActivityDetailScreen(id: String, onBack: () -> Unit) {
                 }
             })
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(NbSpacing.xl))
     }
 }
 
@@ -399,28 +453,48 @@ private fun AttemptBlock(delivery: DeliveryEntity) {
     val colors = LocalNbColors.current
     val attempts by (LocalContext.current.applicationContext as NotiBridgeApp)
         .container.db.dao().observeAttempts(delivery.id).collectAsState(emptyList())
-    Column(Modifier.padding(vertical = 8.dp)) {
+    val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm:ss") }
+    val zone = remember { ZoneId.systemDefault() }
+    Column(Modifier.padding(vertical = NbSpacing.md)) {
+        val summary = WebhookRequests.reason(delivery.lastHttpCode, delivery.lastErrorClass)
+        val statusLine = when (delivery.status) {
+            "SENT" -> stringResource(R.string.chip_sent)
+            "DEAD" -> "${stringResource(R.string.status_failed)} · $summary"
+            else -> stringResource(R.string.status_pending)
+        }
         Text(
-            "${delivery.status}  ${delivery.lastHttpCode ?: ""}",
+            statusLine + (delivery.lastHttpCode?.let { " ($it)" }.orEmpty()),
             style = MaterialTheme.typography.bodyLarge,
             color = if (delivery.status == "DEAD") colors.danger else colors.ink,
         )
         attempts.forEach { attempt ->
-            Text(
-                "${attempt.httpCode ?: attempt.errorClass}  ${attempt.durationMs}ms",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.ink3,
-            )
+            val atStr = Instant.ofEpochMilli(attempt.at).atZone(zone).format(timeFormatter)
+            val detail = listOfNotNull(
+                atStr,
+                attempt.httpCode?.toString() ?: attempt.errorClass,
+                "${attempt.durationMs}ms",
+            ).joinToString(" · ")
+            Text(detail, style = MaterialTheme.typography.labelSmall, color = colors.ink3)
+            if (!attempt.respSnippet.isNullOrBlank()) {
+                Text(
+                    attempt.respSnippet,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.ink2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
 
 private fun buildRows(
     app: NotiBridgeApp,
-    events: List<EventEntity>,
-    filtered: List<app.notibridge.storage.FilteredLogEntity>,
+    eventRows: List<EventStatusRow>,
+    filtered: List<FilteredLogEntity>,
 ): List<TimelineRow> {
-    val fromEvents = events.map { event ->
+    val fromEvents = eventRows.map { row ->
+        val event = row.event
         val body = if (event.filterReason != null) {
             ""
         } else {
@@ -430,9 +504,9 @@ private fun buildRows(
             id = event.id,
             app = event.appLabel,
             sender = event.sender,
-            body = if (event.filterReason != null) "" else body,
+            body = body,
             at = event.postedAt,
-            kind = event.filterReason ?: "pending",
+            kind = row.resolvedKind(),
             eventId = event.id,
         )
     }
@@ -464,24 +538,16 @@ internal fun relativeTime(at: Long, now: Long = System.currentTimeMillis()): Str
     return when (then.toLocalDate()) {
         today -> stringResource(R.string.time_today, then.format(DateTimeFormatter.ofPattern("HH:mm")))
         today.minusDays(1) -> stringResource(R.string.time_yesterday)
-        else -> then.format(DateTimeFormatter.ofPattern("M.d"))
+        else -> then.format(DateTimeFormatter.ofPattern("yyyy.M.d HH:mm"))
     }
 }
 
-internal fun listenerEnabled(context: Context): Boolean {
-    val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners") ?: return false
-    return flat.contains(context.packageName)
-}
+internal fun listenerEnabled(context: Context): Boolean =
+    NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
 
 internal fun batteryFree(context: Context): Boolean {
     val manager = context.getSystemService(PowerManager::class.java) ?: return false
     return manager.isIgnoringBatteryOptimizations(context.packageName)
-}
-
-internal fun openAppDetails(context: Context) {
-    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    context.startActivity(intent)
 }
 
 internal fun openListenerSettings(context: Context) {
@@ -498,19 +564,5 @@ internal fun openBattery(context: Context) {
 
 private fun startOfToday(): Long {
     val zone = ZoneId.systemDefault()
-    return java.time.LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli()
-}
-
-@Composable
-internal fun activityKind(eventId: String, fallback: String): String {
-    val app = LocalContext.current.applicationContext as NotiBridgeApp
-    val deliveries by app.container.db.dao().observeDeliveriesFor(eventId).collectAsState(emptyList())
-    if (deliveries.isEmpty()) return fallback
-    return when {
-        deliveries.any { it.status == "PENDING" || it.status == "RETRY_WAIT" || it.status == "SENDING" || it.status == "PAUSED" } -> "pending"
-        deliveries.any { it.status == "DEAD" } -> "failed"
-        deliveries.any { it.lastErrorClass == "summary" } -> "summary"
-        deliveries.any { it.status == "SENT" } -> "sent"
-        else -> fallback
-    }
+    return LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli()
 }

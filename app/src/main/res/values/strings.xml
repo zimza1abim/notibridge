@@ -10,7 +10,7 @@
     <string name="home_kicker">Forwarding</string>
     <string name="home_on">On</string>
     <string name="home_off">Off</string>
-    <string name="home_lost">Lost</string>
+    <string name="home_lost">Not connected</string>
     <string name="home_reading">Reading notifications</string>
     <string name="home_paused">Not reading right now</string>
     <string name="home_lost_sub">Notifications are not being read</string>

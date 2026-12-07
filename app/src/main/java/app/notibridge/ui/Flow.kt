@@ -1,7 +1,9 @@
 package app.notibridge.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,17 +12,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import app.notibridge.R
 import app.notibridge.theme.LocalNbColors
+import app.notibridge.theme.MetricStyle
+import app.notibridge.theme.NbSpacing
 
 data class PickRow(
     val packageName: String,
@@ -225,12 +233,19 @@ fun WebhookForm(
 @Composable
 fun HomePane(
     word: String,
-    wordYellow: Boolean,
+    activeHealthy: Boolean,
+    dangerStatus: Boolean,
     sub: String,
     on: Boolean,
     onToggle: (Boolean) -> Unit,
+    todayCount: Int,
+    pendingCount: Int,
+    failedCount: Int,
     lastSent: String,
+    hiddenHint: String?,
+    onDismissHidden: () -> Unit,
     error: String?,
+    onDiagnostics: (() -> Unit)?,
     onWebhook: () -> Unit,
     onApps: () -> Unit,
     onRules: () -> Unit,
@@ -244,63 +259,153 @@ fun HomePane(
             .fillMaxSize()
             .background(colors.paper)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = NbSpacing.screenHorizontal),
     ) {
-        Spacer(Modifier.height(28.dp))
-        Text(stringResource(R.string.home_kicker), style = MaterialTheme.typography.labelMedium, color = colors.ink3)
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(NbSpacing.xl))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
+            Text(
+                stringResource(R.string.home_kicker),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.ink3,
+                modifier = Modifier.weight(1f),
+            )
+            NbStatusPill(
+                text = word,
+                active = activeHealthy,
+                danger = dangerStatus,
+            )
+        }
+        Spacer(Modifier.height(NbSpacing.lg))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = NbSpacing.md)) {
                 Text(
                     word,
                     style = MaterialTheme.typography.displayLarge,
-                    color = if (wordYellow) colors.yellow else colors.ink,
+                    color = if (activeHealthy && colors.dark) colors.yellow else colors.ink,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(NbSpacing.sm))
                 Text(sub, style = MaterialTheme.typography.bodyLarge, color = colors.ink2)
             }
             NbSwitch(checked = on, onCheckedChange = onToggle)
         }
         if (onAccess != null) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(NbSpacing.sm))
             TextLink(stringResource(R.string.onboard_access_button), onClick = onAccess)
         }
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(NbSpacing.xl))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(NbSpacing.sm),
+        ) {
+            MetricTile(
+                label = stringResource(R.string.home_today),
+                value = todayCount.toString(),
+                accent = activeHealthy && todayCount > 0,
+                danger = false,
+                onClick = onLog,
+                modifier = Modifier.weight(1f),
+            )
+            MetricTile(
+                label = stringResource(R.string.home_pending),
+                value = pendingCount.toString(),
+                accent = false,
+                danger = false,
+                onClick = onLog,
+                modifier = Modifier.weight(1f),
+            )
+            MetricTile(
+                label = stringResource(R.string.home_failed),
+                value = failedCount.toString(),
+                accent = false,
+                danger = failedCount > 0,
+                onClick = onDiagnostics ?: onLog,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(NbSpacing.lg))
         Text(lastSent, style = MaterialTheme.typography.bodyLarge, color = colors.ink2)
+        if (!hiddenHint.isNullOrBlank()) {
+            Spacer(Modifier.height(NbSpacing.sm))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(hiddenHint, style = MaterialTheme.typography.labelSmall, color = colors.ink3, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(NbSpacing.sm))
+                TextLink(stringResource(R.string.home_hidden_dismiss), onClick = onDismissHidden)
+            }
+        }
         if (!error.isNullOrBlank()) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(NbSpacing.sm))
             Text(error, style = MaterialTheme.typography.bodyLarge, color = colors.danger)
         }
-        Spacer(Modifier.height(28.dp))
-        BoxHairline()
+        if (onDiagnostics != null) {
+            Spacer(Modifier.height(NbSpacing.md))
+            NbOutlinedButton(stringResource(R.string.home_diag), onClick = onDiagnostics)
+        }
+        Spacer(Modifier.height(NbSpacing.xl))
+        NbDivider()
         HomeLink(stringResource(R.string.nav_dest), stringResource(R.string.nav_dest_sub), onWebhook)
+        NbDivider()
         HomeLink(stringResource(R.string.nav_apps), stringResource(R.string.nav_apps_sub), onApps)
+        NbDivider()
         HomeLink(stringResource(R.string.nav_rules), stringResource(R.string.nav_rules_sub), onRules)
-        Spacer(Modifier.height(20.dp))
+        NbDivider()
+        Spacer(Modifier.height(NbSpacing.md))
         Row {
             TextLink(stringResource(R.string.nav_log), onClick = onLog)
-            Spacer(Modifier.padding(horizontal = 12.dp))
+            Spacer(Modifier.width(NbSpacing.xl))
             TextLink(stringResource(R.string.nav_settings), onClick = onSettings)
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(NbSpacing.xl))
     }
 }
 
 @Composable
-private fun BoxHairline() {
+private fun MetricTile(
+    label: String,
+    value: String,
+    accent: Boolean,
+    danger: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val colors = LocalNbColors.current
-    androidx.compose.foundation.layout.Box(
-        Modifier.fillMaxWidth().height(1.dp).background(colors.hairline),
-    )
+    val bg = if (accent) colors.yellow else colors.elevated
+    val valColor = when {
+        danger -> colors.danger
+        accent -> colors.onAccent
+        else -> colors.ink
+    }
+    val lblColor = if (accent) colors.onAccent else colors.ink3
+    val border = when {
+        accent && !colors.dark -> BorderStroke(1.5.dp, colors.accentBorder)
+        danger -> BorderStroke(1.dp, colors.danger)
+        else -> BorderStroke(1.dp, colors.hairline)
+    }
+    Surface(
+        modifier = modifier.clickable(role = Role.Button, onClickLabel = label, onClick = onClick),
+        color = bg,
+        shape = RoundedCornerShape(4.dp),
+        border = border,
+    ) {
+        Column(Modifier.padding(horizontal = NbSpacing.md, vertical = NbSpacing.md)) {
+            Text(value, style = MetricStyle, color = valColor)
+            Spacer(Modifier.height(NbSpacing.xs))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = lblColor)
+        }
+    }
 }
 
 @Composable
 private fun HomeLink(title: String, detail: String, onClick: () -> Unit) {
     val colors = LocalNbColors.current
     Column(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onClick).padding(vertical = 14.dp),
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clickable(role = Role.Button, onClickLabel = title, onClick = onClick)
+            .padding(vertical = NbSpacing.md),
     ) {
         Text(title, style = MaterialTheme.typography.labelLarge, color = colors.ink)
+        Spacer(Modifier.height(2.dp))
         Text(detail, style = MaterialTheme.typography.labelSmall, color = colors.ink3)
     }
 }
