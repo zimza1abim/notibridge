@@ -379,9 +379,12 @@ abstract class BridgeDao {
 
     @Query(
         """
-        SELECT * FROM delivery
-        WHERE status IN ('PENDING', 'RETRY_WAIT') AND nextAttemptAt <= :now
-        ORDER BY nextAttemptAt ASC
+        SELECT d.* FROM delivery d
+        LEFT JOIN destination dest ON dest.id = d.destinationId
+        WHERE d.status IN ('PENDING', 'RETRY_WAIT')
+          AND d.nextAttemptAt <= :now
+          AND (dest.id IS NULL OR (dest.enabled = 1 AND dest.pausedReason IS NULL))
+        ORDER BY d.nextAttemptAt ASC
         LIMIT :limit
         """,
     )
@@ -423,7 +426,14 @@ abstract class BridgeDao {
     )
     abstract suspend fun claim(id: String, now: Long): Int
 
-    @Query("SELECT MIN(nextAttemptAt) FROM delivery WHERE status IN ('PENDING', 'RETRY_WAIT')")
+    @Query(
+        """
+        SELECT MIN(d.nextAttemptAt) FROM delivery d
+        LEFT JOIN destination dest ON dest.id = d.destinationId
+        WHERE d.status IN ('PENDING', 'RETRY_WAIT')
+          AND (dest.id IS NULL OR (dest.enabled = 1 AND dest.pausedReason IS NULL))
+        """,
+    )
     abstract suspend fun soonest(): Long?
 
     @Query("SELECT COUNT(*) FROM delivery WHERE status = 'SENT' AND updatedAt >= :start")

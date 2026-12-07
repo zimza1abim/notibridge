@@ -194,7 +194,7 @@ class Pipeline(
                 if (item.dropped) return@mapNotNull null
                 val destId = item.rule.destinationId.ifBlank { defaultDestinationId }
                 if (destId.isBlank()) null else item to destId
-            }
+            }.distinctBy { (_, destId) -> destId }
             if (actionable.isEmpty()) {
                 val reason = when {
                     evaluated.any { it.dropped } -> "otp_drop"

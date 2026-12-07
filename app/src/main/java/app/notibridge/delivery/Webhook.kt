@@ -17,6 +17,7 @@ import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 
@@ -218,6 +219,7 @@ class DrainScheduler(
     private val inlineRunning = AtomicBoolean(false)
     private val activeDrains = AtomicInteger(0)
     private val pendingImmediate = AtomicBoolean(false)
+    private val scheduledDelayedAtMs = AtomicLong(Long.MAX_VALUE)
 
     internal fun isDrainActive(): Boolean = activeDrains.get() > 0
 
@@ -277,30 +279,68 @@ class DrainScheduler(
         val constraints = androidx.work.Constraints.Builder()
             .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
             .build()
+        val work = androidx.work.WorkManager.getInstance(context)
+        if (delayMs > 0L) {
+            enqueueDelayedWork(work, constraints, delayMs)
+            return
+        }
         val builder = androidx.work.OneTimeWorkRequestBuilder<DeliveryWorker>()
             .setConstraints(constraints)
-            .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
-        val request = if (delayMs <= 0L) {
-            builder.setExpedited(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST).build()
-        } else {
-            builder.build()
-        }
-        val uniqueName = if (delayMs <= 0L) NAME else DELAYED_NAME
+            .setInitialDelay(0L, TimeUnit.MILLISECONDS)
+        val request = builder
+            .setExpedited(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            .build()
         val policy = if (append) {
             androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE
         } else {
             androidx.work.ExistingWorkPolicy.KEEP
         }
-        val work = androidx.work.WorkManager.getInstance(context)
         try {
-            work.enqueueUniqueWork(uniqueName, policy, request)
+            work.enqueueUniqueWork(NAME, policy, request)
         } catch (_: IllegalStateException) {
             val plain = androidx.work.OneTimeWorkRequestBuilder<DeliveryWorker>()
                 .setConstraints(constraints)
-                .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+                .setInitialDelay(0L, TimeUnit.MILLISECONDS)
                 .build()
-            work.enqueueUniqueWork(uniqueName, policy, plain)
+            work.enqueueUniqueWork(NAME, policy, plain)
         }
+    }
+
+    private fun enqueueDelayedWork(
+        work: androidx.work.WorkManager,
+        constraints: androidx.work.Constraints,
+        delayMs: Long,
+    ) {
+        val now = System.currentTimeMillis()
+        val targetAt = now + delayMs
+        val existing = runCatching {
+            work.getWorkInfosForUniqueWork(DELAYED_NAME).get(200, TimeUnit.MILLISECONDS)
+        }.getOrNull().orEmpty()
+        val hasRunning = existing.any { it.state == androidx.work.WorkInfo.State.RUNNING }
+        val activePending = existing.filter {
+            it.state == androidx.work.WorkInfo.State.ENQUEUED || it.state == androidx.work.WorkInfo.State.BLOCKED
+        }
+        val policy = when {
+            hasRunning -> androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE
+            activePending.isNotEmpty() -> {
+                val earliestFromWm = activePending.minOfOrNull { info ->
+                    val next = info.nextScheduleTimeMillis
+                    if (next > 0L && next < Long.MAX_VALUE) next else Long.MAX_VALUE
+                } ?: Long.MAX_VALUE
+                val currentEarliest = minOf(scheduledDelayedAtMs.get(), earliestFromWm)
+                if (targetAt >= currentEarliest) {
+                    return
+                }
+                androidx.work.ExistingWorkPolicy.REPLACE
+            }
+            else -> androidx.work.ExistingWorkPolicy.REPLACE
+        }
+        val request = androidx.work.OneTimeWorkRequestBuilder<DeliveryWorker>()
+            .setConstraints(constraints)
+            .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+            .build()
+        work.enqueueUniqueWork(DELAYED_NAME, policy, request)
+        scheduledDelayedAtMs.set(targetAt)
     }
 
     companion object {
