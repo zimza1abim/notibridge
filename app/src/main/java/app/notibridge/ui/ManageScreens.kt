@@ -743,7 +743,7 @@ internal fun encodeHeaderDrafts(headers: List<HeaderDraft>): String {
         SavedHeaderDraft(
             id = draft.id,
             name = draft.name,
-            value = draft.value,
+            value = if (draft.secret) "" else draft.value,
             secret = draft.secret,
             keepCipherBase64 = draft.keepCipher?.let { encoder.encodeToString(it) },
         )

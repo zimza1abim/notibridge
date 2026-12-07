@@ -135,6 +135,28 @@ class UiStateAndCleanupTest {
     }
 
     @Test
+    fun headerDraftsSaverNeverPersistsPlaintextSecretHeaderValue() {
+        val authCipher = app.container.secrets.encryptText("stored-cipher-secret")
+        val headers = listOf(
+            HeaderDraft("h-sec-1", "X-Api-Key", "unsaved-plaintext-token", secret = true, keepCipher = null),
+            HeaderDraft("h-sec-2", "Authorization", "typed-override-secret", secret = true, keepCipher = authCipher),
+            HeaderDraft("h-pub", "X-Env", "prod", secret = false, keepCipher = null),
+        )
+        val encoded = encodeHeaderDrafts(headers)
+        assertFalse("Secret header plaintext must not appear in saved state", encoded.contains("unsaved-plaintext-token"))
+        assertFalse("Secret header plaintext must not appear in saved state", encoded.contains("typed-override-secret"))
+        assertTrue(encoded.contains("prod"))
+
+        val restored = decodeHeaderDrafts(encoded)
+        assertEquals(3, restored.size)
+        assertEquals("", restored[0].value)
+        assertNull(restored[0].keepCipher)
+        assertEquals("", restored[1].value)
+        assertArrayEquals(authCipher, restored[1].keepCipher)
+        assertEquals("prod", restored[2].value)
+    }
+
+    @Test
     fun deletingWebhookDetachesRulesClearsQueueAndPreventsDeadDeliveries() = runBlocking {
         val dao = db.dao()
         settings.setCaptureEnabled(true)
