@@ -1663,6 +1663,9 @@ private data class ExportApp(
 internal enum class ImportFailureReason {
     READ_FAILED,
     INVALID_FORMAT,
+    INVALID_REGEX,
+    UNSUPPORTED_REGEX,
+    WRITE_FAILED,
 }
 
 internal sealed interface ImportOutcome {
@@ -1709,41 +1712,48 @@ internal suspend fun importConfigJson(text: String, dao: app.notibridge.storage.
     val file = runCatching { CoreJson.decodeFromString(ExportFile.serializer(), text) }.getOrNull()
         ?: return ImportOutcome.Failure(ImportFailureReason.INVALID_FORMAT)
     if (file.version < 1) return ImportOutcome.Failure(ImportFailureReason.INVALID_FORMAT)
-    file.destinations.forEach { row ->
-        dao.upsertDestination(
-            DestinationEntity(
-                id = row.id,
-                name = row.name,
-                url = row.url,
-                method = row.method,
-                enabled = row.enabled,
-                preset = row.preset,
-                timeoutMs = row.timeoutMs,
-                hmacEnabled = false,
-                hmacSecretCipher = null,
-                pausedReason = null,
-                cooldownSec = row.cooldownSec,
-                hourlyCap = row.hourlyCap,
-                template = row.template,
-            ),
+    for (rule in file.rules) {
+        val regexError = validateRuleRegexes(rule)
+        if (regexError != null) {
+            val reason = if (regexError == "unsupported_syntax") {
+                ImportFailureReason.UNSUPPORTED_REGEX
+            } else {
+                ImportFailureReason.INVALID_REGEX
+            }
+            return ImportOutcome.Failure(reason)
+        }
+    }
+    val now = System.currentTimeMillis()
+    val destEntities = file.destinations.map { row ->
+        DestinationEntity(
+            id = row.id,
+            name = row.name,
+            url = row.url,
+            method = row.method,
+            enabled = row.enabled,
+            preset = row.preset,
+            timeoutMs = row.timeoutMs,
+            hmacEnabled = false,
+            hmacSecretCipher = null,
+            pausedReason = null,
+            cooldownSec = row.cooldownSec,
+            hourlyCap = row.hourlyCap,
+            template = row.template,
         )
     }
-    file.rules.forEach { dao.upsertRule(it.toEntity()) }
-    file.apps.forEach { row ->
-        dao.upsertApp(
-            AppSelectionEntity(row.packageName, row.label, row.enabled, row.role, System.currentTimeMillis()),
-        )
+    val ruleEntities = file.rules.map { it.toEntity() }
+    val appEntities = file.apps.map { row ->
+        AppSelectionEntity(row.packageName, row.label, row.enabled, row.role, now)
     }
-    val knownDestIds = dao.destinations().map { it.id }.toSet()
-    val missingDestRules = file.rules.count { rule ->
-        rule.destinationId.isNotBlank() && rule.destinationId !in knownDestIds
-    }
+    val summary = runCatching {
+        dao.importBackupAtomically(destEntities, ruleEntities, appEntities)
+    }.getOrNull() ?: return ImportOutcome.Failure(ImportFailureReason.WRITE_FAILED)
     return ImportOutcome.Success(
         destinations = file.destinations.size,
         rules = file.rules.size,
         apps = file.apps.size,
-        needsCredentialReentry = file.destinations.isNotEmpty(),
-        missingDestinationRules = missingDestRules,
+        needsCredentialReentry = summary.newDestinations > 0,
+        missingDestinationRules = summary.missingDestinationRules,
     )
 }
 
@@ -1760,6 +1770,9 @@ internal fun formatImportOutcome(context: Context, outcome: ImportOutcome): Pair
     is ImportOutcome.Failure -> when (outcome.reason) {
         ImportFailureReason.READ_FAILED -> context.getString(R.string.settings_import_read_failed) to true
         ImportFailureReason.INVALID_FORMAT -> context.getString(R.string.settings_import_invalid) to true
+        ImportFailureReason.INVALID_REGEX -> context.getString(R.string.settings_import_bad_regex) to true
+        ImportFailureReason.UNSUPPORTED_REGEX -> context.getString(R.string.settings_import_unsupported_regex) to true
+        ImportFailureReason.WRITE_FAILED -> context.getString(R.string.settings_import_write_failed) to true
     }
     is ImportOutcome.Success -> {
         val parts = mutableListOf(

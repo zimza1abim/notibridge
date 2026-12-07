@@ -120,4 +120,149 @@ class ImportExportTest {
         assertFalse(cleanWarning)
         assertTrue(cleanMessage.contains("Re-enter", ignoreCase = true))
     }
+
+    @Test
+    fun importMergesSameUrlWebhookPreservingHeadersAndHmacAndRemapsDifferentUrl() = runBlocking {
+        val dao = db.dao()
+        val secrets = app.notibridge.storage.SoftwareSecretBox()
+        val existingHmac = secrets.encryptText("hmac-secret-1")
+        val existingAuth = secrets.encryptText("Bearer auth-secret-1")
+        dao.saveDestinationAtomically(
+            app.notibridge.storage.DestinationEntity(
+                id = "dest-same",
+                name = "Old Name",
+                url = "https://example.test/same",
+                method = "POST",
+                enabled = true,
+                preset = "bearer",
+                timeoutMs = 15_000,
+                hmacEnabled = true,
+                hmacSecretCipher = existingHmac,
+                pausedReason = null,
+                cooldownSec = 0,
+                hourlyCap = 60,
+                template = null,
+            ),
+            listOf(app.notibridge.storage.HeaderEntity("h-1", "dest-same", "Authorization", existingAuth, true)),
+        )
+        dao.saveDestinationAtomically(
+            app.notibridge.storage.DestinationEntity(
+                id = "dest-collide",
+                name = "Existing Collide",
+                url = "https://example.test/existing",
+                method = "POST",
+                enabled = true,
+                preset = "bearer",
+                timeoutMs = 15_000,
+                hmacEnabled = true,
+                hmacSecretCipher = existingHmac,
+                pausedReason = null,
+                cooldownSec = 0,
+                hourlyCap = 60,
+                template = null,
+            ),
+            listOf(app.notibridge.storage.HeaderEntity("h-2", "dest-collide", "Authorization", existingAuth, true)),
+        )
+
+        val backup = """
+            {
+              "version": 1,
+              "destinations": [
+                {
+                  "id": "dest-same",
+                  "name": "Renamed Same",
+                  "url": "https://example.test/same",
+                  "method": "POST",
+                  "enabled": true,
+                  "preset": "bearer",
+                  "timeoutMs": 10000,
+                  "cooldownSec": 5,
+                  "hourlyCap": 30
+                },
+                {
+                  "id": "dest-collide",
+                  "name": "Imported Other",
+                  "url": "https://example.test/different",
+                  "method": "POST",
+                  "enabled": true,
+                  "preset": "bearer",
+                  "timeoutMs": 15000,
+                  "cooldownSec": 0,
+                  "hourlyCap": 60
+                }
+              ],
+              "rules": [
+                {
+                  "id": "rule-remapped",
+                  "name": "Remapped",
+                  "destinationId": "dest-collide"
+                }
+              ],
+              "apps": []
+            }
+        """.trimIndent()
+
+        val outcome = importConfigJson(backup, dao)
+        assertTrue(outcome is ImportOutcome.Success)
+        val success = outcome as ImportOutcome.Success
+        assertEquals(0, success.missingDestinationRules)
+        assertTrue(success.needsCredentialReentry)
+
+        // Same ID + same URL: metadata updated, headers + HMAC preserved!
+        val merged = dao.destination("dest-same")!!
+        assertEquals("Renamed Same", merged.name)
+        assertTrue(merged.hmacEnabled)
+        assertEquals("hmac-secret-1", secrets.decryptText(merged.hmacSecretCipher!!))
+        assertEquals(1, dao.headers("dest-same").size)
+        assertEquals("Bearer auth-secret-1", secrets.decryptText(dao.headers("dest-same").single().valueCipher))
+
+        // Same ID + different URL: existing webhook untouched, imported webhook got fresh ID and rule remapped!
+        val untouched = dao.destination("dest-collide")!!
+        assertEquals("https://example.test/existing", untouched.url)
+        assertEquals(1, dao.headers("dest-collide").size)
+        assertTrue(untouched.hmacEnabled)
+
+        val allDests = dao.destinations()
+        assertEquals(3, allDests.size)
+        val importedOther = allDests.single { it.url == "https://example.test/different" }
+        assertEquals(importedOther.id, dao.rule("rule-remapped")!!.destinationId)
+    }
+
+    @Test
+    fun importRejectsUnsafeOrUnsupportedRegexWithoutPartialWrite() = runBlocking {
+        val dao = db.dao()
+        val badRegexBackup = """
+            {
+              "version": 1,
+              "destinations": [
+                {
+                  "id": "dest-atomic",
+                  "name": "Should Not Persist",
+                  "url": "https://example.test/atomic",
+                  "method": "POST",
+                  "enabled": true,
+                  "preset": "bearer",
+                  "timeoutMs": 15000,
+                  "cooldownSec": 0,
+                  "hourlyCap": 60
+                }
+              ],
+              "rules": [
+                {
+                  "id": "rule-bad-mask",
+                  "name": "Bad Mask",
+                  "destinationId": "dest-atomic",
+                  "masks": [{"regex": "(?=secret)\\w+", "replace": "[X]"}]
+                }
+              ],
+              "apps": []
+            }
+        """.trimIndent()
+
+        val outcome = importConfigJson(badRegexBackup, dao)
+        assertEquals(ImportOutcome.Failure(ImportFailureReason.UNSUPPORTED_REGEX), outcome)
+        // Zero partial writes to destinations or rules!
+        assertTrue(dao.destinations().isEmpty())
+        assertTrue(dao.rules().isEmpty())
+    }
 }

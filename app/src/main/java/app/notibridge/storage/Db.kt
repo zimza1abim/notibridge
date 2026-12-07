@@ -215,6 +215,12 @@ data class CaptureCommitResult(
     val insertedEventIds: Set<String>,
 )
 
+data class BackupImportSummary(
+    val newDestinations: Int,
+    val mergedDestinations: Int,
+    val missingDestinationRules: Int,
+)
+
 @Dao
 abstract class BridgeDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -251,6 +257,86 @@ abstract class BridgeDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun upsertDestination(row: DestinationEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    abstract suspend fun insertDestinationStrict(row: DestinationEntity)
+
+    @Query(
+        """
+        UPDATE destination
+        SET name = :name, url = :url, method = :method, enabled = :enabled,
+            preset = :preset, timeoutMs = :timeoutMs, cooldownSec = :cooldownSec,
+            hourlyCap = :hourlyCap, template = :template
+        WHERE id = :id
+        """,
+    )
+    abstract suspend fun updateDestinationMetadata(
+        id: String,
+        name: String,
+        url: String,
+        method: String,
+        enabled: Boolean,
+        preset: String,
+        timeoutMs: Int,
+        cooldownSec: Int,
+        hourlyCap: Int,
+        template: String?,
+    )
+
+    @Transaction
+    open suspend fun importBackupAtomically(
+        destinations: List<DestinationEntity>,
+        rules: List<RuleEntity>,
+        apps: List<AppSelectionEntity>,
+    ): BackupImportSummary {
+        val existingById = destinations().associateBy { it.id }
+        val idRemap = HashMap<String, String>()
+        var newDests = 0
+        var mergedDests = 0
+        for (row in destinations) {
+            val existing = existingById[row.id]
+            when {
+                existing == null -> {
+                    insertDestinationStrict(row)
+                    newDests++
+                }
+                existing.url == row.url -> {
+                    updateDestinationMetadata(
+                        id = row.id,
+                        name = row.name,
+                        url = row.url,
+                        method = row.method,
+                        enabled = row.enabled,
+                        preset = row.preset,
+                        timeoutMs = row.timeoutMs,
+                        cooldownSec = row.cooldownSec,
+                        hourlyCap = row.hourlyCap,
+                        template = row.template,
+                    )
+                    mergedDests++
+                }
+                else -> {
+                    val freshId = app.notibridge.core.Ulid.generate()
+                    idRemap[row.id] = freshId
+                    insertDestinationStrict(row.copy(id = freshId))
+                    newDests++
+                }
+            }
+        }
+        val remappedRules = rules.map { rule ->
+            val remapped = idRemap[rule.destinationId]
+            if (remapped != null) rule.copy(destinationId = remapped) else rule
+        }
+        remappedRules.forEach { upsertRule(it) }
+        apps.forEach { upsertApp(it) }
+        val knownDestIds = destinations().mapTo(HashSet()) { it.id }
+        val missing = remappedRules.count { it.destinationId.isNotBlank() && it.destinationId !in knownDestIds }
+        return BackupImportSummary(
+            newDestinations = newDests,
+            mergedDestinations = mergedDests,
+            missingDestinationRules = missing,
+        )
+    }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun upsertHeader(row: HeaderEntity)

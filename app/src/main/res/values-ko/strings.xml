@@ -212,6 +212,9 @@
     <string name="settings_import_note">JSON에서 웹훅·규칙·앱 설정을 불러옵니다. 가져온 뒤 키와 HMAC 비밀키를 다시 입력해야 해요.</string>
     <string name="settings_import_read_failed">선택한 파일을 읽지 못했어요.</string>
     <string name="settings_import_invalid">가져오기 실패: 올바른 NotiBridge 설정 JSON 파일이 아니에요.</string>
+    <string name="settings_import_bad_regex">가져오기 취소: 잘못되었거나 위험한 정규식이 포함된 규칙이 있어요. 기존 설정은 변경되지 않았어요.</string>
+    <string name="settings_import_unsupported_regex">가져오기 취소: 안전한 정규식 엔진에서 지원하지 않는 탐색·역참조 문법이 있어요. 기존 설정은 변경되지 않았어요.</string>
+    <string name="settings_import_write_failed">데이터베이스 저장 중 오류가 발생해 가져오기가 취소되었어요. 기존 설정은 변경되지 않았어요.</string>
     <string name="settings_import_done">웹훅 %1$d개, 규칙 %2$d개, 앱 %3$d개를 가져왔어요.</string>
     <string name="settings_import_reenter_keys">가져온 웹훅의 헤더 키와 HMAC 비밀키를 다시 입력해 주세요.</string>
     <string name="settings_import_missing_dest">주의: 규칙 %1$d건이 존재하지 않는 웹훅을 가리키고 있어요. 웹훅을 다시 지정해야 전송됩니다.</string>
