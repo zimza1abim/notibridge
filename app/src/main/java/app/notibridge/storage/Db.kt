@@ -122,6 +122,7 @@ data class EventEntity(
         Index(value = ["eventId", "ruleId", "destinationId"], unique = true),
         Index("status"),
         Index("nextAttemptAt"),
+        Index(value = ["ruleId", "status"]),
     ],
 )
 data class DeliveryEntity(
@@ -170,6 +171,8 @@ data class WatermarkEntity(
     val sbnKey: String,
     val lastMessageTime: Long,
     val messageCount: Int,
+    @ColumnInfo(defaultValue = "''") val lastContentHash: String = "",
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = 0L,
 )
 
 @Entity(tableName = "filtered_log")
@@ -238,6 +241,9 @@ abstract class BridgeDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun upsertWatermark(row: WatermarkEntity)
+
+    @Query("DELETE FROM conversation_watermark WHERE packageName = :packageName AND sbnKey = :sbnKey")
+    abstract suspend fun deleteWatermark(packageName: String, sbnKey: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun insertFiltered(row: FilteredLogEntity)
@@ -478,7 +484,7 @@ abstract class BridgeDao {
         WatermarkEntity::class,
         FilteredLogEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class AppDb : RoomDatabase() {
@@ -490,6 +496,14 @@ abstract class AppDb : RoomDatabase() {
                 db.execSQL("ALTER TABLE delivery ADD COLUMN bodyCipher BLOB")
                 db.execSQL("ALTER TABLE delivery ADD COLUMN masked INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE delivery ADD COLUMN truncated INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE conversation_watermark ADD COLUMN lastContentHash TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE conversation_watermark ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_delivery_ruleId_status ON delivery (ruleId, status)")
             }
         }
     }

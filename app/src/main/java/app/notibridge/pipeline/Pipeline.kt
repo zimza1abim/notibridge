@@ -59,11 +59,38 @@ class Pipeline(
     private val recent: RecentRing,
     private val json: Json,
 ) {
+    @Volatile
+    var observeFloorMs: Long = 0L
+
+    suspend fun seedActive(raw: RawNotification) {
+        if (raw.packageName == selfPackage) return
+        if (Normalizer.skipReason(raw) != null) return
+        val now = System.currentTimeMillis()
+        val stored = dao.watermark(raw.packageName, raw.sbnKey)
+        val prev = stored?.let { Watermark(it.lastMessageTime, it.messageCount, it.lastContentHash) }
+        val rawMessages = raw.messages
+        val next = if (!rawMessages.isNullOrEmpty()) {
+            val mark = Normalizer.nextWatermark(prev, rawMessages, raw)
+            WatermarkEntity(raw.packageName, raw.sbnKey, maxOf(mark.lastMessageTimeMs, raw.postTimeMs), mark.messageCount, mark.lastContentHash, now)
+        } else {
+            val title = raw.title.orEmpty()
+            val body = Normalizer.singleBody(raw)
+            val hash = Dedupe.contentHash(raw.packageName, raw.sbnKey, title, title, body)
+            WatermarkEntity(raw.packageName, raw.sbnKey, maxOf(prev?.lastMessageTimeMs ?: 0L, raw.postTimeMs), 1, hash, now)
+        }
+        dao.upsertWatermark(next)
+    }
+
+    suspend fun onRemoved(packageName: String, sbnKey: String) {
+        dao.deleteWatermark(packageName, sbnKey)
+    }
+
     suspend fun onPosted(raw: RawNotification) {
         if (!settings.current().captureEnabled) return
         if (raw.packageName == selfPackage) return
-        if (raw.isGroupSummary) {
-            filtered(raw.packageName, "group_summary", 0)
+        val skip = Normalizer.skipReason(raw)
+        if (skip != null) {
+            filtered(raw.packageName, skip, 0)
             return
         }
         val allowed = dao.app(raw.packageName)
@@ -72,13 +99,15 @@ class Pipeline(
             return
         }
         val storedMark = dao.watermark(raw.packageName, raw.sbnKey)
-        val mark = storedMark?.let { Watermark(it.lastMessageTime, it.messageCount) }
-        val messages = Normalizer.extract(raw, mark)
+        val mark = storedMark?.let { Watermark(it.lastMessageTime, it.messageCount, it.lastContentHash) }
+        val floor = if (observeFloorMs > 0L) (observeFloorMs - 5_000L).coerceAtLeast(0L) else 0L
+        val messages = Normalizer.extract(raw, mark, minObservedAtMs = floor)
         val rawMessages = raw.messages
+        val now = System.currentTimeMillis()
         if (!rawMessages.isNullOrEmpty()) {
-            val next = Normalizer.nextWatermark(mark, rawMessages)
+            val next = Normalizer.nextWatermark(mark, rawMessages, raw)
             dao.upsertWatermark(
-                WatermarkEntity(raw.packageName, raw.sbnKey, next.lastMessageTimeMs, next.messageCount),
+                WatermarkEntity(raw.packageName, raw.sbnKey, next.lastMessageTimeMs, next.messageCount, next.lastContentHash, now),
             )
         }
         if (messages.isEmpty()) return
@@ -86,12 +115,21 @@ class Pipeline(
         val defaultDestinationId = dao.destinations().let { list ->
             list.firstOrNull { it.enabled }?.id ?: list.firstOrNull()?.id
         }.orEmpty()
-        val now = System.currentTimeMillis()
         var queued = false
         for (message in messages) {
-            if (message.body.isBlank() && message.title.isBlank()) {
+            if (!message.hiddenByOs && message.body.isBlank() && message.title.isBlank()) {
                 filtered(raw.packageName, "empty", 0)
                 continue
+            }
+            if (!message.isConversation) {
+                val contentHash = Dedupe.contentHash(raw.packageName, raw.sbnKey, message.sender, message.title, message.body)
+                if (storedMark != null && storedMark.lastContentHash == contentHash) {
+                    filtered(raw.packageName, "duplicate", message.body.length)
+                    continue
+                }
+                dao.upsertWatermark(
+                    WatermarkEntity(raw.packageName, raw.sbnKey, message.postedAtMs, 1, contentHash, now),
+                )
             }
             recent.add(
                 RecentRing.Sample(
@@ -115,7 +153,7 @@ class Pipeline(
                 isConversation = message.isConversation,
                 kind = roleKind(allowed.role),
             )
-            val dedupeKey = Dedupe.key(
+            val dedupeKey = Dedupe.exactKey(
                 packageName = raw.packageName,
                 conversationKey = raw.sbnKey,
                 sender = message.sender,

@@ -49,6 +49,7 @@ class Alerts(private val context: Context) {
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(intent)
+            .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .build()
         NotificationManagerCompat.from(context).notify(id, notification)
@@ -71,27 +72,45 @@ class WatchdogWorker(
             settings.setListener(true, now)
             return Result.success()
         }
-        val since = settings.current().disconnectedSince
-        if (since == 0L) settings.setDisconnectedSince(now)
-        val component = ComponentName(app, NotifListener::class.java)
-        try {
-            app.packageManager.setComponentEnabledSetting(
-                component,
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                PackageManager.DONT_KILL_APP,
-            )
-            app.packageManager.setComponentEnabledSetting(
-                component,
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                PackageManager.DONT_KILL_APP,
-            )
-            android.service.notification.NotificationListenerService.requestRebind(component)
-        } catch (error: Exception) {
-            Log.w("NotiBridge", "rebind ${error.javaClass.simpleName}")
+        val enabledPackages = NotificationManagerCompat.getEnabledListenerPackages(app)
+        if (!enabledPackages.contains(app.packageName)) {
+            return Result.success()
         }
-        val started = settings.current().disconnectedSince
-        if (started > 0 && now - started > 10 * 60 * 1_000L) app.container.alerts.listener()
+        val component = ComponentName(app, NotifListener::class.java)
+        val since = settings.current().disconnectedSince
+        if (since == 0L) {
+            // First miss in a fresh process: record timestamp and request rebind gently without toggling component.
+            settings.setDisconnectedSince(now)
+            runCatching { android.service.notification.NotificationListenerService.requestRebind(component) }
+            return Result.success()
+        }
+        val disconnectedMs = now - since
+        if (disconnectedMs >= REBIND_TOGGLE_GRACE_MS) {
+            try {
+                app.packageManager.setComponentEnabledSetting(
+                    component,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+                app.packageManager.setComponentEnabledSetting(
+                    component,
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+                android.service.notification.NotificationListenerService.requestRebind(component)
+            } catch (error: Exception) {
+                Log.w("NotiBridge", "rebind ${error.javaClass.simpleName}")
+            }
+        } else {
+            runCatching { android.service.notification.NotificationListenerService.requestRebind(component) }
+        }
+        if (disconnectedMs > ALERT_AFTER_MS) app.container.alerts.listener()
         return Result.success()
+    }
+
+    companion object {
+        internal const val REBIND_TOGGLE_GRACE_MS = 2 * 60_000L
+        internal const val ALERT_AFTER_MS = 10 * 60_000L
     }
 }
 

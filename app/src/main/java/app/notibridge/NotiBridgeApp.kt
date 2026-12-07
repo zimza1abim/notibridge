@@ -76,7 +76,7 @@ open class NotiBridgeApp : Application(), Configuration.Provider {
     companion object {
         fun createContainer(app: Application, secrets: SecretBox): AppContainer {
             val db = Room.databaseBuilder(app, AppDb::class.java, "notibridge.db")
-                .addMigrations(AppDb.MIGRATION_1_2)
+                .addMigrations(AppDb.MIGRATION_1_2, AppDb.MIGRATION_2_3)
                 .build()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val settings = SettingsStore(app, scope)
