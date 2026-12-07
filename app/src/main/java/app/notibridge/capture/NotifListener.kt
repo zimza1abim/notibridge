@@ -8,6 +8,7 @@ import android.util.Log
 import app.notibridge.NotiBridgeApp
 import app.notibridge.core.RawMessage
 import app.notibridge.core.RawNotification
+import app.notibridge.core.SafeRegex
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -115,8 +116,37 @@ class NotifListener : NotificationListenerService() {
 
     companion object {
         private const val TAG = "NotiBridge"
+        internal const val MAX_RAW_CHARS = 4_100
+        internal const val MAX_RAW_MESSAGES = 50
+        internal const val MAX_RAW_TEXT_LINES = 32
+        private const val MAX_LABEL_CACHE = 256
         val bound = AtomicBoolean(false)
+        private val labelCache = ConcurrentHashMap<String, String>()
+
+        internal fun resolveAppLabel(
+            packageManager: android.content.pm.PackageManager,
+            packageName: String,
+        ): String {
+            labelCache[packageName]?.let { return it }
+            val label = try {
+                val info = packageManager.getApplicationInfo(packageName, 0)
+                packageManager.getApplicationLabel(info).toString()
+            } catch (_: Exception) {
+                packageName
+            }
+            if (labelCache.size >= MAX_LABEL_CACHE) {
+                labelCache.clear()
+            }
+            labelCache[packageName] = label
+            return label
+        }
     }
+}
+
+private fun clipRaw(value: CharSequence?, maxChars: Int = NotifListener.MAX_RAW_CHARS): String? {
+    if (value == null) return null
+    val str = if (value.length > maxChars) value.subSequence(0, maxChars).toString() else value.toString()
+    return SafeRegex.clipSafely(str, maxChars)
 }
 
 internal fun isSelfSender(self: Person?, sender: Person?, senderText: String?): Boolean {
@@ -141,29 +171,27 @@ internal fun StatusBarNotification.toRaw(
     val extras = notification.extras
     val selfPerson = extras.getParcelable(Notification.EXTRA_MESSAGING_PERSON, Person::class.java)
     val bundles = extras.getParcelableArray(Notification.EXTRA_MESSAGES, android.os.Bundle::class.java)
-    val messages = bundles?.map { bundle ->
+    val boundedBundles = bundles?.let { arr ->
+        if (arr.size > NotifListener.MAX_RAW_MESSAGES) arr.copyOfRange(arr.size - NotifListener.MAX_RAW_MESSAGES, arr.size) else arr
+    }
+    val messages = boundedBundles?.map { bundle ->
         val senderPerson = bundle.getParcelable("sender_person", Person::class.java)
-        val rawSenderText = bundle.getCharSequence("sender")?.toString()
-        val sender = senderPerson?.name?.toString() ?: rawSenderText.orEmpty()
+        val rawSenderText = clipRaw(bundle.getCharSequence("sender"), 256)
+        val sender = clipRaw(senderPerson?.name, 256) ?: rawSenderText.orEmpty()
         RawMessage(
             sender = sender,
-            text = bundle.getCharSequence("text")?.toString().orEmpty(),
+            text = clipRaw(bundle.getCharSequence("text")).orEmpty(),
             timeMs = bundle.getLong("time"),
             isFromSelf = isSelfSender(selfPerson, senderPerson, rawSenderText),
         )
     }
     val template = extras.getString(Notification.EXTRA_TEMPLATE)
-    val label = try {
-        val info = packageManager.getApplicationInfo(packageName, 0)
-        packageManager.getApplicationLabel(info).toString()
-    } catch (_: Exception) {
-        packageName
-    }
+    val label = NotifListener.resolveAppLabel(packageManager, packageName)
     val flags = notification.flags
     val hasProgress = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0) > 0 ||
         extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
-    val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-    val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+    val text = clipRaw(extras.getCharSequence(Notification.EXTRA_TEXT))
+    val bigText = clipRaw(extras.getCharSequence(Notification.EXTRA_BIG_TEXT))
     val hiddenFlag = extras.getBoolean("android.isSensitiveContent", false) ||
         (notification.visibility == Notification.VISIBILITY_SECRET && text.isNullOrBlank() && bigText.isNullOrBlank())
     return RawNotification(
@@ -174,11 +202,13 @@ internal fun StatusBarNotification.toRaw(
         isGroupSummary = (flags and Notification.FLAG_GROUP_SUMMARY) != 0,
         category = notification.category,
         channelId = notification.channelId,
-        title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+        title = clipRaw(extras.getCharSequence(Notification.EXTRA_TITLE), 512),
         text = text,
         bigText = bigText,
-        textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map { it.toString() },
-        ticker = notification.tickerText?.toString(),
+        textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.take(NotifListener.MAX_RAW_TEXT_LINES)
+            ?.mapNotNull { clipRaw(it, 512) },
+        ticker = clipRaw(notification.tickerText, 512),
         messages = messages,
         messagingStyle = template == Notification.MessagingStyle::class.java.name || messages != null,
         isOngoing = (flags and Notification.FLAG_ONGOING_EVENT) != 0,

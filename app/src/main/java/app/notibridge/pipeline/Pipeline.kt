@@ -9,6 +9,7 @@ import app.notibridge.core.Normalizer
 import app.notibridge.core.RawNotification
 import app.notibridge.core.Rule
 import app.notibridge.core.RuleEngine
+import app.notibridge.core.SafeRegex
 import app.notibridge.core.Ulid
 import app.notibridge.core.Watermark
 import app.notibridge.delivery.DrainScheduler
@@ -42,13 +43,24 @@ class RecentRing {
     private val items = ArrayDeque<Sample>()
 
     fun add(sample: Sample) {
+        val bounded = sample.copy(
+            title = SafeRegex.clipSafely(sample.title, MAX_META_CHARS),
+            sender = SafeRegex.clipSafely(sample.sender, MAX_META_CHARS),
+            body = SafeRegex.clipSafely(sample.body, MAX_BODY_CHARS),
+        )
         synchronized(items) {
-            items.addFirst(sample)
-            while (items.size > 200) items.removeLast()
+            items.addFirst(bounded)
+            while (items.size > MAX_SAMPLES) items.removeLast()
         }
     }
 
     fun snapshot(): List<Sample> = synchronized(items) { items.toList() }
+
+    companion object {
+        internal const val MAX_SAMPLES = 200
+        internal const val MAX_BODY_CHARS = 1_024
+        internal const val MAX_META_CHARS = 256
+    }
 }
 
 class Pipeline(

@@ -50,6 +50,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.notibridge.NotiBridgeApp
 import app.notibridge.R
+import app.notibridge.core.SafeRegex
 import app.notibridge.delivery.WebhookRequests
 import app.notibridge.storage.DeliveryEntity
 import app.notibridge.storage.DestinationEntity
@@ -91,7 +92,7 @@ fun HomeScreen(onOpen: (Screen) -> Unit) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
-            delay(30_000L)
+            delay(60_000L)
             now = System.currentTimeMillis()
         }
     }
@@ -270,7 +271,7 @@ fun ActivityScreen(onBack: () -> Unit = {}, onOpen: (String) -> Unit) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
-            delay(30_000L)
+            delay(60_000L)
             now = System.currentTimeMillis()
         }
     }
@@ -535,6 +536,8 @@ private fun AttemptBlock(delivery: DeliveryEntity) {
     }
 }
 
+private const val ACTIVITY_PREVIEW_MAX_CHARS = 240
+
 private fun buildRows(
     app: NotiBridgeApp,
     eventRows: List<EventStatusRow>,
@@ -545,7 +548,10 @@ private fun buildRows(
         val body = if (event.filterReason != null) {
             ""
         } else {
-            event.bodyCipher?.let { runCatching { app.container.secrets.decryptText(it) }.getOrNull() }.orEmpty()
+            event.bodyCipher
+                ?.let { runCatching { app.container.secrets.decryptText(it) }.getOrNull() }
+                ?.let { SafeRegex.clipSafely(it, ACTIVITY_PREVIEW_MAX_CHARS) }
+                .orEmpty()
         }
         TimelineRow(
             id = event.id,

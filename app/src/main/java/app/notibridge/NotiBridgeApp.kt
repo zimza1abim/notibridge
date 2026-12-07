@@ -4,6 +4,7 @@ import android.app.Application
 import android.util.Log
 import androidx.room.Room
 import androidx.work.Configuration
+import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -25,6 +26,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -53,16 +56,23 @@ open class NotiBridgeApp : Application(), Configuration.Provider {
         container = buildContainer()
         container.alerts.ensureChannel()
         if (scheduleWorkers) {
-            val watch = PeriodicWorkRequestBuilder<WatchdogWorker>(15, TimeUnit.MINUTES).build()
-            val clean = PeriodicWorkRequestBuilder<MaintenanceWorker>(24, TimeUnit.HOURS).build()
+            val watch = PeriodicWorkRequestBuilder<WatchdogWorker>(WATCHDOG_INTERVAL_MINUTES, TimeUnit.MINUTES)
+                .build()
+            val clean = PeriodicWorkRequestBuilder<MaintenanceWorker>(MAINTENANCE_INTERVAL_HOURS, TimeUnit.HOURS)
+                .setConstraints(
+                    Constraints.Builder()
+                        .setRequiresBatteryNotLow(true)
+                        .build(),
+                )
+                .build()
             WorkManager.getInstance(this).enqueueUniquePeriodicWork(
                 "notibridge-watch",
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 watch,
             )
             WorkManager.getInstance(this).enqueueUniquePeriodicWork(
                 "notibridge-clean",
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 clean,
             )
         }
@@ -76,14 +86,25 @@ open class NotiBridgeApp : Application(), Configuration.Provider {
             .build()
 
     companion object {
+        internal const val WATCHDOG_INTERVAL_MINUTES = 60L
+        internal const val MAINTENANCE_INTERVAL_HOURS = 24L
+        internal const val HTTP_MAX_REQUESTS = 16
+        internal const val HTTP_MAX_REQUESTS_PER_HOST = 4
+
         fun createContainer(app: Application, secrets: SecretBox): AppContainer {
             val db = Room.databaseBuilder(app, AppDb::class.java, "notibridge.db")
                 .addMigrations(AppDb.MIGRATION_1_2, AppDb.MIGRATION_2_3)
                 .build()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val settings = SettingsStore(app, scope)
+            val dispatcher = Dispatcher().apply {
+                maxRequests = HTTP_MAX_REQUESTS
+                maxRequestsPerHost = HTTP_MAX_REQUESTS_PER_HOST
+            }
             val http = AtomicReference(
                 OkHttpClient.Builder()
+                    .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
+                    .dispatcher(dispatcher)
                     .followRedirects(false)
                     .followSslRedirects(false)
                     .retryOnConnectionFailure(false)
