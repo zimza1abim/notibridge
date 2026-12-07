@@ -19,7 +19,10 @@ class NotifListener : NotificationListenerService() {
     override fun onListenerConnected() {
         bound.set(true)
         val app = application as? NotiBridgeApp ?: return
-        runBlocking { app.container.settings.setListener(true, System.currentTimeMillis()) }
+        val now = System.currentTimeMillis()
+        runOffMain {
+            app.container.settings.setListener(true, now)
+        }
         val active = try {
             activeNotifications?.toList().orEmpty()
         } catch (_: Exception) {
@@ -32,7 +35,7 @@ class NotifListener : NotificationListenerService() {
         bound.set(false)
         val app = application as? NotiBridgeApp ?: return
         val now = System.currentTimeMillis()
-        runBlocking {
+        runOffMain {
             app.container.settings.setListener(false, now)
             if (app.container.settings.current().disconnectedSince == 0L) {
                 app.container.settings.setDisconnectedSince(now)
@@ -41,22 +44,48 @@ class NotifListener : NotificationListenerService() {
         requestRebind(android.content.ComponentName(this, NotifListener::class.java))
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        executor.shutdown()
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         enqueue(sbn)
     }
 
+    private fun runOffMain(block: suspend () -> Unit) {
+        pending.incrementAndGet()
+        try {
+            executor.execute {
+                try {
+                    runBlocking { block() }
+                } catch (error: Exception) {
+                    Log.w(TAG, "listener ${error.javaClass.simpleName}")
+                } finally {
+                    pending.decrementAndGet()
+                }
+            }
+        } catch (_: Exception) {
+            pending.decrementAndGet()
+        }
+    }
+
     private fun enqueue(sbn: StatusBarNotification) {
         pending.incrementAndGet()
-        executor.execute {
-            try {
-                val app = application as? NotiBridgeApp ?: return@execute
-                val raw = sbn.toRaw(packageManager)
-                runBlocking { app.container.pipeline.onPosted(raw) }
-            } catch (error: Exception) {
-                Log.w(TAG, "capture ${error.javaClass.simpleName}")
-            } finally {
-                pending.decrementAndGet()
+        try {
+            executor.execute {
+                try {
+                    val app = application as? NotiBridgeApp ?: return@execute
+                    val raw = sbn.toRaw(packageManager)
+                    runBlocking { app.container.pipeline.onPosted(raw) }
+                } catch (error: Exception) {
+                    Log.w(TAG, "capture ${error.javaClass.simpleName}")
+                } finally {
+                    pending.decrementAndGet()
+                }
             }
+        } catch (_: Exception) {
+            pending.decrementAndGet()
         }
     }
 

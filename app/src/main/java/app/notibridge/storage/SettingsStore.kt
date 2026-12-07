@@ -10,10 +10,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import java.util.concurrent.atomic.AtomicReference
 
 private val Context.dataStore by preferencesDataStore(name = "notibridge_settings")
@@ -54,8 +52,6 @@ class SettingsStore(context: Context, scope: CoroutineScope) {
     val flow: Flow<BridgeSettings> = store.data.map { it.toSettings() }
 
     init {
-        val initial = runBlocking { store.data.first().toSettings() }
-        cache.set(initial)
         scope.launch {
             store.data.collect { cache.set(it.toSettings()) }
         }

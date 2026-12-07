@@ -3,6 +3,7 @@ package app.notibridge.storage
 import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
+import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -180,6 +181,22 @@ data class FilteredLogEntity(
     val textLen: Int,
 )
 
+data class EventStatusRow(
+    @Embedded val event: EventEntity,
+    val pendingCount: Int,
+    val deadCount: Int,
+    val summaryCount: Int,
+    val sentCount: Int,
+) {
+    fun resolvedKind(): String = when {
+        pendingCount > 0 -> "pending"
+        deadCount > 0 -> "failed"
+        summaryCount > 0 -> "summary"
+        sentCount > 0 -> "sent"
+        else -> event.filterReason ?: "pending"
+    }
+}
+
 @Dao
 abstract class BridgeDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -260,6 +277,22 @@ abstract class BridgeDao {
 
     @Query("SELECT * FROM event ORDER BY postedAt DESC LIMIT 200")
     abstract fun observeEvents(): Flow<List<EventEntity>>
+
+    @Query(
+        """
+        SELECT e.*,
+            COALESCE(SUM(CASE WHEN d.status IN ('PENDING', 'RETRY_WAIT', 'SENDING', 'PAUSED') THEN 1 ELSE 0 END), 0) AS pendingCount,
+            COALESCE(SUM(CASE WHEN d.status = 'DEAD' THEN 1 ELSE 0 END), 0) AS deadCount,
+            COALESCE(SUM(CASE WHEN d.lastErrorClass = 'summary' THEN 1 ELSE 0 END), 0) AS summaryCount,
+            COALESCE(SUM(CASE WHEN d.status = 'SENT' THEN 1 ELSE 0 END), 0) AS sentCount
+        FROM event e
+        LEFT JOIN delivery d ON d.eventId = e.id
+        GROUP BY e.id
+        ORDER BY e.postedAt DESC
+        LIMIT 200
+        """,
+    )
+    abstract fun observeEventsWithStatus(): Flow<List<EventStatusRow>>
 
     @Query("SELECT * FROM event WHERE id = :id")
     abstract suspend fun event(id: String): EventEntity?
