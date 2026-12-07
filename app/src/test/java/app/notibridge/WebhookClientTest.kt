@@ -97,4 +97,44 @@ class WebhookClientTest {
         assertEquals("Network is unavailable", WebhookRequests.describe(null, "network", null))
         assertTrue(WebhookRequests.describe(400, "config", null).startsWith("Address is invalid"))
     }
+
+    @Test
+    fun invalidUrlAndInvalidHeadersReturnConfigErrorWithoutThrowing() {
+        val sender = WebhookClient { client }
+        val body = """{"hello":"world"}""".toByteArray()
+
+        val hostless = sender.send("https://", "POST", body, emptyMap(), 5_000)
+        assertEquals(400, hostless.attempt.httpCode)
+        assertEquals("config", hostless.errorClass)
+
+        val badHeaderName = sender.send(
+            server.url("/hook").toString(),
+            "POST",
+            body,
+            mapOf("Bad Header:Name" to "value"),
+            5_000,
+        )
+        assertEquals(400, badHeaderName.attempt.httpCode)
+        assertEquals("config", badHeaderName.errorClass)
+
+        val nonAsciiValue = sender.send(
+            server.url("/hook").toString(),
+            "POST",
+            body,
+            mapOf("X-Api-Key" to "한글키값"),
+            5_000,
+        )
+        assertEquals(400, nonAsciiValue.attempt.httpCode)
+        assertEquals("config", nonAsciiValue.errorClass)
+    }
+
+    @Test
+    fun validationHelpersRejectMalformedUrlsAndHeaders() {
+        assertNull(WebhookRequests.parseHttpsUrl("https://"))
+        assertNull(WebhookRequests.parseHttpsUrl("http://example.com/hook"))
+        assertFalse(WebhookRequests.isValidHeaderName("X Key"))
+        assertFalse(WebhookRequests.isValidHeaderName("X:Key"))
+        assertFalse(WebhookRequests.isValidHeader("X-Key", "한글"))
+        assertTrue(WebhookRequests.isValidHeader("X-Key", "ascii-token_123"))
+    }
 }

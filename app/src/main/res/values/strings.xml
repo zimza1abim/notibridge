@@ -206,6 +206,7 @@
     <string name="dest_advanced_open">Hide advanced</string>
     <string name="dest_saved">Saved.</string>
     <string name="dest_need_url">Enter a URL. It has to start with https.</string>
+    <string name="dest_bad_header">Header name or value is invalid. Use ASCII without spaces in names.</string>
     <string name="dest_key_set">Saved. Enter it again to replace it</string>
     <string name="dest_more">More settings</string>
     <string name="dest_more_help">Method, HMAC, hourly cap, and template. You can leave these alone at first.</string>

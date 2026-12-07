@@ -1,5 +1,9 @@
 package app.notibridge.delivery
 
+import okhttp3.Headers
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
 /**
  * The JSON POST a Grok Bot routine webhook accepts:
  * Content-Type application/json, Authorization Bearer only.
@@ -8,6 +12,45 @@ object WebhookRequests {
     const val CONTENT_TYPE = "application/json"
 
     fun normalizeUrl(raw: String): String = raw.replace(Regex("\\s+"), "")
+
+    fun parseHttpsUrl(raw: String): HttpUrl? {
+        val clean = normalizeUrl(raw)
+        val parsed = clean.toHttpUrlOrNull() ?: return null
+        if (!parsed.scheme.equals("https", ignoreCase = true)) return null
+        if (parsed.host.isBlank()) return null
+        return parsed
+    }
+
+    fun isValidHeaderName(name: String): Boolean {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty() || trimmed.contains(':')) return false
+        return try {
+            Headers.Builder().add(trimmed, "ok")
+            true
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
+    fun isValidHeader(name: String, value: String): Boolean {
+        val trimmedName = name.trim()
+        val trimmedValue = value.trim()
+        if (trimmedName.isEmpty() || trimmedName.contains(':')) return false
+        return try {
+            Headers.Builder().add(trimmedName, trimmedValue)
+            true
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
+    fun firstInvalidHeader(headers: Map<String, String>): String? {
+        for ((name, value) in headers) {
+            if (name.isBlank() && value.isBlank()) continue
+            if (!isValidHeader(name, value)) return name.ifBlank { "(empty)" }
+        }
+        return null
+    }
 
     fun normalizeKey(raw: String): String {
         var text = raw.replace('\r', ' ').replace('\n', ' ').trim()

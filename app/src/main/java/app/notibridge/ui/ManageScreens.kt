@@ -68,6 +68,7 @@ import app.notibridge.storage.BridgeSettings
 import app.notibridge.storage.DestinationEntity
 import app.notibridge.storage.HeaderEntity
 import app.notibridge.storage.RuleEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -663,6 +664,7 @@ fun WebhookEditor(
     }
     val badJson = stringResource(R.string.dest_bad_json)
     val needUrl = stringResource(R.string.dest_need_url)
+    val badHeader = stringResource(R.string.dest_bad_header)
     val savedText = stringResource(R.string.dest_saved)
     val testBody = stringResource(R.string.test_body)
     val testTitle = stringResource(R.string.test_title)
@@ -696,17 +698,31 @@ fun WebhookEditor(
         advancedOpen = showMore,
         onToggleAdvanced = { showMore = !showMore },
         onTest = {
-            val clean = WebhookRequests.normalizeUrl(url)
-            if (!clean.startsWith("https://")) {
-                note = needUrl
+            val validation = validateDestinationInput(url, mode, headerName, grokKey, headers)
+            if (validation != null) {
+                note = when (validation) {
+                    DestinationValidationError.INVALID_URL -> needUrl
+                    DestinationValidationError.INVALID_HEADER -> badHeader
+                }
                 view.performHapticFeedback(HapticFeedbackConstants.REJECT)
                 return@WebhookForm
             }
+            val clean = WebhookRequests.normalizeUrl(url)
             url = clean
             scope.launch {
-                savedId = persist()
-                val current = savedId ?: return@launch
-                val result = testDestination(app, current, testTitle, testBody)
+                val result = try {
+                    savedId = persist()
+                    val current = savedId
+                    if (current == null) {
+                        WebhookRequests.describe(400, "config", null)
+                    } else {
+                        testDestination(app, current, testTitle, testBody)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    WebhookRequests.describe(400, "config", error.message)
+                }
                 note = result
                 if (result.startsWith("Success")) {
                     app.container.settings.setConnectionTested(true)
@@ -721,11 +737,16 @@ fun WebhookEditor(
                 note = badJson
                 return@WebhookForm
             }
-            val clean = WebhookRequests.normalizeUrl(url)
-            if (!clean.startsWith("https://")) {
-                note = needUrl
+            val validation = validateDestinationInput(url, mode, headerName, grokKey, headers)
+            if (validation != null) {
+                note = when (validation) {
+                    DestinationValidationError.INVALID_URL -> needUrl
+                    DestinationValidationError.INVALID_HEADER -> badHeader
+                }
+                view.performHapticFeedback(HapticFeedbackConstants.REJECT)
                 return@WebhookForm
             }
+            val clean = WebhookRequests.normalizeUrl(url)
             url = clean
             scope.launch {
                 savedId = persist()
@@ -913,60 +934,108 @@ internal suspend fun saveDestination(
     return destId
 }
 
-private suspend fun testDestination(app: NotiBridgeApp, id: String, title: String, bodyText: String): String {
-    val dao = app.container.db.dao()
-    val destination = dao.destination(id) ?: return WebhookRequests.describe(null, "config", null)
-    val clean = WebhookRequests.normalizeUrl(destination.url)
-    if (!clean.startsWith("https://")) return WebhookRequests.describe(400, "config", null)
-    val now = System.currentTimeMillis()
-    val bytes = PayloadBuilder.build(
-        PayloadInput(
-            eventId = Ulid.generate(now),
-            kind = EventKind.APP,
-            packageName = app.packageName,
-            appLabel = app.getString(R.string.app_name),
-            category = "",
-            conversationKey = "test",
-            sender = title,
-            title = title,
-            body = bodyText,
-            bodyTruncated = false,
-            postedAtMs = now,
-            capturedAtMs = now,
-            sentAtMs = now,
-            attempt = 1,
-            otpDetected = false,
-            masked = false,
-            contentHiddenByOs = false,
-            ruleId = "test",
-            ruleName = title,
-            deviceName = app.container.settings.current().deviceName,
-            appVersion = BuildConfig.VERSION_NAME,
-            androidSdk = Build.VERSION.SDK_INT,
-        ),
-    )
-    val stored = LinkedHashMap<String, String>()
-    dao.headers(id).forEach { header ->
-        val value = runCatching { app.container.secrets.decryptText(header.valueCipher) }.getOrNull() ?: return@forEach
-        if (value.isNotBlank()) stored[header.name] = value
+internal enum class DestinationValidationError {
+    INVALID_URL,
+    INVALID_HEADER,
+}
+
+internal fun validateDestinationInput(
+    url: String,
+    mode: String,
+    headerName: String,
+    grokKey: String,
+    headers: List<HeaderDraft>,
+): DestinationValidationError? {
+    if (WebhookRequests.parseHttpsUrl(url) == null) return DestinationValidationError.INVALID_URL
+    val key = WebhookRequests.normalizeKey(grokKey)
+    val autoName = when (mode) {
+        "bearer" -> "Authorization"
+        "header" -> headerName.trim().ifBlank { "X-Api-Key" }
+        else -> ""
     }
-    val timestamp = now / 1000
-    var signature: String? = null
-    if (destination.hmacEnabled) {
-        val secret = destination.hmacSecretCipher?.let { runCatching { app.container.secrets.decryptText(it) }.getOrNull() }.orEmpty()
-        if (secret.isNotBlank()) signature = Signer.sign(secret, timestamp, bytes)
+    if (mode == "header" && !WebhookRequests.isValidHeaderName(autoName)) {
+        return DestinationValidationError.INVALID_HEADER
     }
-    val headers = WebhookRequests.jsonHeaders(
-        key = null,
-        stored = stored,
-        timestampSec = timestamp,
-        signature = signature,
-        userAgent = "NotiBridge/${BuildConfig.VERSION_NAME}",
-    )
-    val wire = withContext(Dispatchers.IO) {
-        app.container.webhook.send(clean, destination.method, bytes, headers, destination.timeoutMs)
+    if (key.isNotBlank()) {
+        val valid = when (mode) {
+            "bearer" -> WebhookRequests.isValidHeader("Authorization", "Bearer $key")
+            "header" -> WebhookRequests.isValidHeader(autoName, key)
+            else -> true
+        }
+        if (!valid) return DestinationValidationError.INVALID_HEADER
     }
-    return WebhookRequests.describe(wire.attempt.httpCode, wire.errorClass, wire.snippet)
+    for (draft in headers) {
+        if (draft.name.isBlank() && draft.value.isBlank()) continue
+        if (autoName.isNotEmpty() && draft.name.equals(autoName, ignoreCase = true)) continue
+        if (!WebhookRequests.isValidHeaderName(draft.name)) return DestinationValidationError.INVALID_HEADER
+        if (draft.value.isNotBlank() && !WebhookRequests.isValidHeader(draft.name, draft.value)) {
+            return DestinationValidationError.INVALID_HEADER
+        }
+    }
+    return null
+}
+
+internal suspend fun testDestination(app: NotiBridgeApp, id: String, title: String, bodyText: String): String {
+    return try {
+        val dao = app.container.db.dao()
+        val destination = dao.destination(id) ?: return WebhookRequests.describe(null, "config", null)
+        val parsedUrl = WebhookRequests.parseHttpsUrl(destination.url)
+            ?: return WebhookRequests.describe(400, "config", null)
+        val clean = parsedUrl.toString()
+        val now = System.currentTimeMillis()
+        val bytes = PayloadBuilder.build(
+            PayloadInput(
+                eventId = Ulid.generate(now),
+                kind = EventKind.APP,
+                packageName = app.packageName,
+                appLabel = app.getString(R.string.app_name),
+                category = "",
+                conversationKey = "test",
+                sender = title,
+                title = title,
+                body = bodyText,
+                bodyTruncated = false,
+                postedAtMs = now,
+                capturedAtMs = now,
+                sentAtMs = now,
+                attempt = 1,
+                otpDetected = false,
+                masked = false,
+                contentHiddenByOs = false,
+                ruleId = "test",
+                ruleName = title,
+                deviceName = app.container.settings.current().deviceName,
+                appVersion = BuildConfig.VERSION_NAME,
+                androidSdk = Build.VERSION.SDK_INT,
+            ),
+        )
+        val stored = LinkedHashMap<String, String>()
+        dao.headers(id).forEach { header ->
+            val value = runCatching { app.container.secrets.decryptText(header.valueCipher) }.getOrNull() ?: return@forEach
+            if (value.isNotBlank()) stored[header.name] = value
+        }
+        val timestamp = now / 1000
+        var signature: String? = null
+        if (destination.hmacEnabled) {
+            val secret = destination.hmacSecretCipher?.let { runCatching { app.container.secrets.decryptText(it) }.getOrNull() }.orEmpty()
+            if (secret.isNotBlank()) signature = Signer.sign(secret, timestamp, bytes)
+        }
+        val headers = WebhookRequests.jsonHeaders(
+            key = null,
+            stored = stored,
+            timestampSec = timestamp,
+            signature = signature,
+            userAgent = "NotiBridge/${BuildConfig.VERSION_NAME}",
+        )
+        val wire = withContext(Dispatchers.IO) {
+            app.container.webhook.send(clean, destination.method, bytes, headers, destination.timeoutMs)
+        }
+        WebhookRequests.describe(wire.attempt.httpCode, wire.errorClass, wire.snippet)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        WebhookRequests.describe(400, "config", error.message)
+    }
 }
 
 @Composable

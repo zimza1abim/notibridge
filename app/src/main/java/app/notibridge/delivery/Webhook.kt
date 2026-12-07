@@ -29,41 +29,60 @@ class WebhookClient(
         headers: Map<String, String>,
         timeoutMs: Int,
     ): WireResult {
-        val clean = WebhookRequests.normalizeUrl(url)
-        if (!clean.startsWith("https://")) {
+        val started = System.nanoTime()
+        val parsedUrl = WebhookRequests.parseHttpsUrl(url) ?: return WireResult(
+            attempt = AttemptResult(httpCode = 400),
+            snippet = null,
+            errorClass = "config",
+            durationMs = 0,
+        )
+        val request = try {
+            val requestBody = body.toRequestBody(JSON)
+            val builder = Request.Builder().url(parsedUrl)
+            var hasType = false
+            headers.forEach { (name, value) ->
+                if (name.isBlank() || value.isBlank()) return@forEach
+                val cleanName = name.trim()
+                val cleanValue = value.trim()
+                require(!cleanName.contains(':')) { "Invalid header name" }
+                if (cleanName.equals("Content-Type", ignoreCase = true)) hasType = true
+                builder.header(cleanName, cleanValue)
+            }
+            if (!hasType) builder.header("Content-Type", WebhookRequests.CONTENT_TYPE)
+            val verb = method.uppercase()
+            when (verb) {
+                "GET" -> builder.get()
+                "PUT" -> builder.put(requestBody)
+                "PATCH" -> builder.patch(requestBody)
+                else -> builder.post(requestBody)
+            }
+            builder.build()
+        } catch (error: Exception) {
             return WireResult(
                 attempt = AttemptResult(httpCode = 400),
-                snippet = null,
+                snippet = error.message?.take(200),
                 errorClass = "config",
-                durationMs = 0,
+                durationMs = elapsed(started),
             )
         }
-        val started = System.nanoTime()
-        val client = clients().newBuilder()
-            .callTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
-            .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
-            .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
-        val requestBody = body.toRequestBody(JSON)
-        val builder = Request.Builder().url(clean)
-        var hasType = false
-        headers.forEach { (name, value) ->
-            if (name.isBlank() || value.isBlank()) return@forEach
-            if (name.equals("Content-Type", ignoreCase = true)) hasType = true
-            builder.header(name, value.trim())
-        }
-        if (!hasType) builder.header("Content-Type", WebhookRequests.CONTENT_TYPE)
-        val verb = method.uppercase()
-        when (verb) {
-            "GET" -> builder.get()
-            "PUT" -> builder.put(requestBody)
-            "PATCH" -> builder.patch(requestBody)
-            else -> builder.post(requestBody)
+        val client = try {
+            clients().newBuilder()
+                .callTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+        } catch (error: Exception) {
+            return WireResult(
+                attempt = AttemptResult(httpCode = 400),
+                snippet = error.message?.take(200),
+                errorClass = "config",
+                durationMs = elapsed(started),
+            )
         }
         return try {
-            client.newCall(builder.build()).execute().use { response ->
+            client.newCall(request).execute().use { response ->
                 val snippet = response.body?.string()?.take(200)
                 val retryAfter = parseRetryAfter(response.header("Retry-After"))
                 val errorClass = if (response.isSuccessful) null else "http"
