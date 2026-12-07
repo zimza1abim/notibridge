@@ -200,6 +200,21 @@ data class EventStatusRow(
     }
 }
 
+data class RuleLastMatch(
+    val ruleId: String,
+    val lastPostedAt: Long?,
+)
+
+data class CaptureEntry(
+    val event: EventEntity,
+    val deliveries: List<DeliveryEntity> = emptyList(),
+)
+
+data class CaptureCommitResult(
+    val queuedCount: Int,
+    val insertedEventIds: Set<String>,
+)
+
 @Dao
 abstract class BridgeDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -215,6 +230,25 @@ abstract class BridgeDao {
         return true
     }
 
+    @Transaction
+    open suspend fun commitCapture(
+        entries: List<CaptureEntry>,
+        watermark: WatermarkEntity?,
+    ): CaptureCommitResult {
+        var queued = 0
+        val inserted = LinkedHashSet<String>(entries.size)
+        for (entry in entries) {
+            if (insertFresh(entry.event, entry.deliveries)) {
+                inserted.add(entry.event.id)
+                if (entry.deliveries.isNotEmpty()) queued++
+            }
+        }
+        if (watermark != null) {
+            upsertWatermark(watermark)
+        }
+        return CaptureCommitResult(queuedCount = queued, insertedEventIds = inserted)
+    }
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun upsertDestination(row: DestinationEntity)
 
@@ -223,6 +257,17 @@ abstract class BridgeDao {
 
     @Query("DELETE FROM destination_header WHERE destinationId = :destinationId")
     abstract suspend fun deleteHeaders(destinationId: String)
+
+    @Transaction
+    open suspend fun saveDestinationAtomically(
+        destination: DestinationEntity,
+        headers: List<HeaderEntity>,
+    ) {
+        upsertDestination(destination)
+        deleteHeaders(destination.id)
+        headers.forEach { upsertHeader(it) }
+        attachDefaultDestination(destination.id)
+    }
 
     @Query("DELETE FROM destination WHERE id = :id")
     abstract suspend fun deleteDestination(id: String)
@@ -461,6 +506,26 @@ abstract class BridgeDao {
 
     @Query(
         """
+        DELETE FROM event
+        WHERE postedAt < :cutoff
+        AND id NOT IN (
+            SELECT eventId FROM delivery WHERE status IN ('PENDING', 'RETRY_WAIT', 'SENDING', 'PAUSED')
+        )
+        """,
+    )
+    abstract suspend fun pruneOldEvents(cutoff: Long): Int
+
+    @Query(
+        """
+        DELETE FROM conversation_watermark
+        WHERE (updatedAt > 0 AND updatedAt < :cutoff)
+           OR (updatedAt = 0 AND lastMessageTime > 0 AND lastMessageTime < :cutoff)
+        """,
+    )
+    abstract suspend fun pruneOldWatermarks(cutoff: Long): Int
+
+    @Query(
+        """
         SELECT COUNT(*) FROM delivery d
         JOIN event e ON e.id = d.eventId
         WHERE d.destinationId = :destinationId AND d.ruleId = :ruleId AND d.status = 'SENT' AND d.updatedAt >= :start
@@ -468,8 +533,25 @@ abstract class BridgeDao {
     )
     abstract suspend fun sentRuleSince(destinationId: String, ruleId: String, start: Long): Int
 
-    @Query("SELECT MAX(postedAt) FROM event WHERE id IN (SELECT eventId FROM delivery WHERE ruleId = :ruleId AND status != 'DEAD')")
+    @Query(
+        """
+        SELECT MAX(e.postedAt) FROM delivery d
+        JOIN event e ON e.id = d.eventId
+        WHERE d.ruleId = :ruleId AND d.status != 'DEAD'
+        """,
+    )
     abstract suspend fun lastRuleMatch(ruleId: String): Long?
+
+    @Query(
+        """
+        SELECT d.ruleId AS ruleId, MAX(e.postedAt) AS lastPostedAt
+        FROM delivery d
+        JOIN event e ON e.id = d.eventId
+        WHERE d.status != 'DEAD'
+        GROUP BY d.ruleId
+        """,
+    )
+    abstract suspend fun lastRuleMatches(): List<RuleLastMatch>
 }
 
 @Database(

@@ -66,6 +66,11 @@
     <string name="activity_reveal">눌러서 본문 보기</string>
     <string name="activity_hide">본문 다시 숨기기</string>
     <string name="activity_retry">다시 보내기</string>
+    <string name="activity_body_expired">보관 기간이 지나 저장된 본문이 삭제되었어요.</string>
+    <string name="activity_retry_expired">다시 보낼 수 없어요. 보관 기간 만료로 본문이 삭제되어 빈 값으로 전송됩니다.</string>
+    <string name="activity_retry_paused">웹훅이 일시정지 상태예요. 웹훅 화면에서 재개한 뒤 다시 보내세요.</string>
+    <string name="activity_retry_disabled">웹훅이 비활성화되어 있어요. 웹훅을 켠 뒤 다시 보내세요.</string>
+    <string name="activity_retry_missing_dest">대상 웹훅이 삭제되어 다시 보낼 수 없어요.</string>
     <string name="activity_attempts">전송 시도</string>
     <string name="activity_detail">활동 상세</string>
 

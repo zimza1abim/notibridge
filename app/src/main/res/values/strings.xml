@@ -66,6 +66,11 @@
     <string name="activity_reveal">Tap to show</string>
     <string name="activity_hide">Hide again</string>
     <string name="activity_retry">Send again</string>
+    <string name="activity_body_expired">Stored body was cleared after the retention period.</string>
+    <string name="activity_retry_expired">Cannot resend: the stored body expired and would be sent empty.</string>
+    <string name="activity_retry_paused">Webhook is paused. Resume it in Webhooks before retrying.</string>
+    <string name="activity_retry_disabled">Webhook is disabled. Enable it in Webhooks before retrying.</string>
+    <string name="activity_retry_missing_dest">The target webhook was deleted.</string>
     <string name="activity_attempts">Attempts</string>
     <string name="activity_detail">Activity detail</string>
 

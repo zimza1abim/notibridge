@@ -123,9 +123,13 @@ class MaintenanceWorker(
         val settings = app.container.settings.current()
         val now = System.currentTimeMillis()
         val day = 24L * 60L * 60L * 1_000L
-        app.container.db.dao().forgetBodies(now - settings.bodyRetentionDays * day)
-        app.container.db.dao().forgetAttempts(now - settings.attemptRetentionDays * day)
-        app.container.db.dao().forgetFiltered(now - settings.filteredRetentionDays * day)
+        val dao = app.container.db.dao()
+        val pruneDays = maxOf(settings.attemptRetentionDays, settings.bodyRetentionDays).coerceAtLeast(30)
+        dao.forgetBodies(now - settings.bodyRetentionDays * day)
+        dao.forgetAttempts(now - settings.attemptRetentionDays * day)
+        dao.forgetFiltered(now - settings.filteredRetentionDays * day)
+        dao.pruneOldEvents(now - pruneDays * day)
+        dao.pruneOldWatermarks(now - pruneDays * day)
         return Result.success()
     }
 }

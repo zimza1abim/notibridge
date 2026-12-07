@@ -1107,24 +1107,21 @@ internal suspend fun saveDestination(
         "header" -> "header:${headerName.trim().ifBlank { "X-Api-Key" }}"
         else -> "bearer"
     }
-    dao.upsertDestination(
-        DestinationEntity(
-            id = destId,
-            name = name.ifBlank { cleanUrl },
-            url = cleanUrl,
-            method = method,
-            enabled = enabled,
-            preset = preset,
-            timeoutMs = timeout.toIntOrNull()?.coerceIn(1000, 60_000) ?: 15_000,
-            hmacEnabled = hmacOn && secretCipher != null,
-            hmacSecretCipher = secretCipher,
-            pausedReason = paused,
-            cooldownSec = cooldown.toIntOrNull()?.coerceAtLeast(0) ?: 0,
-            hourlyCap = cap.toIntOrNull()?.coerceAtLeast(1) ?: 60,
-            template = template.ifBlank { null },
-        ),
+    val destination = DestinationEntity(
+        id = destId,
+        name = name.ifBlank { cleanUrl },
+        url = cleanUrl,
+        method = method,
+        enabled = enabled,
+        preset = preset,
+        timeoutMs = timeout.toIntOrNull()?.coerceIn(1000, 60_000) ?: 15_000,
+        hmacEnabled = hmacOn && secretCipher != null,
+        hmacSecretCipher = secretCipher,
+        pausedReason = paused,
+        cooldownSec = cooldown.toIntOrNull()?.coerceAtLeast(0) ?: 0,
+        hourlyCap = cap.toIntOrNull()?.coerceAtLeast(1) ?: 60,
+        template = template.ifBlank { null },
     )
-    dao.deleteHeaders(destId)
     val autoName = when (mode) {
         "bearer" -> "Authorization"
         "header" -> headerName.trim().ifBlank { "X-Api-Key" }
@@ -1147,23 +1144,21 @@ internal suspend fun saveDestination(
             }
         }
     }
-    (listOfNotNull(auto) + rest).forEach { header ->
+    val headerEntities = (listOfNotNull(auto) + rest).map { header ->
         val cipher = when {
             header.value.isNotBlank() -> app.container.secrets.encryptText(header.value)
             header.keepCipher != null -> header.keepCipher
             else -> app.container.secrets.encryptText("")
         }
-        dao.upsertHeader(
-            HeaderEntity(
-                id = header.id.ifBlank { Ulid.generate() },
-                destinationId = destId,
-                name = header.name.trim(),
-                valueCipher = cipher,
-                isSecret = header.secret,
-            ),
+        HeaderEntity(
+            id = header.id.ifBlank { Ulid.generate() },
+            destinationId = destId,
+            name = header.name.trim(),
+            valueCipher = cipher,
+            isSecret = header.secret,
         )
     }
-    dao.attachDefaultDestination(destId)
+    dao.saveDestinationAtomically(destination, headerEntities)
     return destId
 }
 

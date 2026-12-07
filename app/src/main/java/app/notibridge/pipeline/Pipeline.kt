@@ -14,6 +14,7 @@ import app.notibridge.core.Watermark
 import app.notibridge.delivery.DrainScheduler
 import app.notibridge.storage.AppSelectionEntity
 import app.notibridge.storage.BridgeDao
+import app.notibridge.storage.CaptureEntry
 import app.notibridge.storage.DeliveryEntity
 import app.notibridge.storage.EventEntity
 import app.notibridge.storage.FilteredLogEntity
@@ -107,18 +108,27 @@ class Pipeline(
         val messages = Normalizer.extract(raw, mark, minObservedAtMs = floor)
         val rawMessages = raw.messages
         val now = System.currentTimeMillis()
-        if (!rawMessages.isNullOrEmpty()) {
+        var nextWatermark: WatermarkEntity? = if (!rawMessages.isNullOrEmpty()) {
             val next = Normalizer.nextWatermark(mark, rawMessages, raw)
-            dao.upsertWatermark(
-                WatermarkEntity(raw.packageName, raw.sbnKey, next.lastMessageTimeMs, next.messageCount, next.lastContentHash, now),
-            )
+            WatermarkEntity(raw.packageName, raw.sbnKey, next.lastMessageTimeMs, next.messageCount, next.lastContentHash, now)
+        } else {
+            null
         }
-        if (messages.isEmpty()) return
+        if (messages.isEmpty()) {
+            if (nextWatermark != null) dao.upsertWatermark(nextWatermark)
+            return
+        }
         val rules = dao.rules().mapNotNull { it.toCoreOrNull(json) }
         val defaultDestinationId = dao.destinations().let { list ->
             list.firstOrNull { it.enabled }?.id ?: list.firstOrNull()?.id
         }.orEmpty()
-        var queued = false
+        val lastMatch = HashMap<String, Long?>()
+        if (rules.any { it.cooldownSec > 0 }) {
+            dao.lastRuleMatches().forEach { row -> lastMatch[row.ruleId] = row.lastPostedAt }
+        }
+        val entries = ArrayList<CaptureEntry>(messages.size)
+        val entryBodyLens = HashMap<String, Int>(messages.size)
+        val filteredReasons = HashMap<String, String>()
         for (message in messages) {
             if (!message.hiddenByOs && message.body.isBlank() && message.title.isBlank()) {
                 filtered(raw.packageName, "empty", 0)
@@ -130,9 +140,7 @@ class Pipeline(
                     filtered(raw.packageName, "duplicate", message.body.length)
                     continue
                 }
-                dao.upsertWatermark(
-                    WatermarkEntity(raw.packageName, raw.sbnKey, message.postedAtMs, 1, contentHash, now),
-                )
+                nextWatermark = WatermarkEntity(raw.packageName, raw.sbnKey, message.postedAtMs, 1, contentHash, now)
             }
             recent.add(
                 RecentRing.Sample(
@@ -163,8 +171,6 @@ class Pipeline(
                 body = message.body,
                 postedAtMs = message.postedAtMs,
             )
-            val lastMatch = HashMap<String, Long?>()
-            for (rule in rules) lastMatch[rule.id] = dao.lastRuleMatch(rule.id)
             val evaluated = RuleEngine.evaluate(
                 rules = rules,
                 incoming = incoming,
@@ -183,8 +189,10 @@ class Pipeline(
                     evaluated.isEmpty() -> "no_match"
                     else -> "no_destination"
                 }
-                val kept = insertFilteredEvent(raw, allowed, message, incoming.kind, dedupeKey, reason, evaluated.firstOrNull())
-                if (!kept) filtered(raw.packageName, "duplicate", message.body.length)
+                val filteredEvent = buildFilteredEvent(raw, allowed, message, incoming.kind, dedupeKey, reason, evaluated.firstOrNull(), now)
+                entries.add(CaptureEntry(filteredEvent))
+                entryBodyLens[filteredEvent.id] = message.body.length
+                filteredReasons[filteredEvent.id] = reason
                 continue
             }
             val primary = actionable.first().first
@@ -192,12 +200,10 @@ class Pipeline(
             val cipher = if (primary.body.isEmpty()) null else secrets.encryptText(primary.body)
             val event = EventEntity(
                 id = eventId,
-                kind = incoming.kind.name.lowercase().let {
-                    when (incoming.kind) {
-                        EventKind.SMS -> "sms"
-                        EventKind.RCS -> "rcs"
-                        EventKind.APP -> "app_notification"
-                    }
+                kind = when (incoming.kind) {
+                    EventKind.SMS -> "sms"
+                    EventKind.RCS -> "rcs"
+                    EventKind.APP -> "app_notification"
                 },
                 packageName = raw.packageName,
                 appLabel = allowed.label,
@@ -221,6 +227,7 @@ class Pipeline(
             val deliveries = actionable.map { (item, destId) ->
                 val delay = item.rule.batchWindowSec.coerceAtLeast(0) * 1_000L
                 val deliveryBodyCipher = if (item.body.isEmpty()) ByteArray(0) else secrets.encryptText(item.body)
+                lastMatch[item.rule.id] = message.postedAtMs
                 DeliveryEntity(
                     id = Ulid.generate(now),
                     eventId = eventId,
@@ -239,24 +246,37 @@ class Pipeline(
                     truncated = item.truncated,
                 )
             }
-            val fresh = dao.insertFresh(event, deliveries)
-            if (!fresh) {
-                filtered(raw.packageName, "duplicate", message.body.length)
-            } else {
-                queued = true
-            }
+            entries.add(CaptureEntry(event, deliveries))
+            entryBodyLens[eventId] = message.body.length
         }
-        if (queued) {
-            val fast = immediateDrain
-            if (fast != null && scheduler.testRunner == null) {
-                fast()
-            } else {
-                scheduler.enqueue(0)
+        val commit = if (entries.isNotEmpty() || nextWatermark != null) {
+            dao.commitCapture(entries, nextWatermark)
+        } else {
+            null
+        }
+        if (commit != null) {
+            for (entry in entries) {
+                val id = entry.event.id
+                val bodyLen = entryBodyLens[id] ?: entry.event.bodyLen
+                if (id !in commit.insertedEventIds) {
+                    filtered(raw.packageName, "duplicate", bodyLen)
+                } else {
+                    val reason = filteredReasons[id]
+                    if (reason != null) filtered(raw.packageName, reason, bodyLen)
+                }
+            }
+            if (commit.queuedCount > 0) {
+                val fast = immediateDrain
+                if (fast != null && scheduler.testRunner == null) {
+                    fast()
+                } else {
+                    scheduler.enqueue(0)
+                }
             }
         }
     }
 
-    private suspend fun insertFilteredEvent(
+    private fun buildFilteredEvent(
         raw: RawNotification,
         allowed: AppSelectionEntity,
         message: app.notibridge.core.NormalizedMessage,
@@ -264,38 +284,33 @@ class Pipeline(
         dedupeKey: String,
         reason: String,
         evaluated: Evaluated?,
-    ): Boolean {
-        val now = System.currentTimeMillis()
-        val event = EventEntity(
-            id = Ulid.generate(now),
-            kind = when (kind) {
-                EventKind.SMS -> "sms"
-                EventKind.RCS -> "rcs"
-                EventKind.APP -> "app_notification"
-            },
-            packageName = raw.packageName,
-            appLabel = allowed.label,
-            sbnKey = raw.sbnKey,
-            conversationKey = raw.sbnKey,
-            category = message.category,
-            channelId = message.channelId,
-            sender = message.sender,
-            title = message.title,
-            bodyCipher = null,
-            bodyLen = message.body.length,
-            postedAt = message.postedAtMs,
-            capturedAt = now,
-            dedupeKey = dedupeKey,
-            otpDetected = evaluated?.otpDetected == true,
-            masked = false,
-            hiddenByOs = message.hiddenByOs,
-            truncated = false,
-            filterReason = reason,
-        )
-        val inserted = dao.insertFresh(event, emptyList())
-        if (inserted) filtered(raw.packageName, reason, message.body.length)
-        return inserted
-    }
+        now: Long,
+    ): EventEntity = EventEntity(
+        id = Ulid.generate(now),
+        kind = when (kind) {
+            EventKind.SMS -> "sms"
+            EventKind.RCS -> "rcs"
+            EventKind.APP -> "app_notification"
+        },
+        packageName = raw.packageName,
+        appLabel = allowed.label,
+        sbnKey = raw.sbnKey,
+        conversationKey = raw.sbnKey,
+        category = message.category,
+        channelId = message.channelId,
+        sender = message.sender,
+        title = message.title,
+        bodyCipher = null,
+        bodyLen = message.body.length,
+        postedAt = message.postedAtMs,
+        capturedAt = now,
+        dedupeKey = dedupeKey,
+        otpDetected = evaluated?.otpDetected == true,
+        masked = false,
+        hiddenByOs = message.hiddenByOs,
+        truncated = false,
+        filterReason = reason,
+    )
 
     private suspend fun filtered(packageName: String, reason: String, textLen: Int) {
         dao.insertFiltered(

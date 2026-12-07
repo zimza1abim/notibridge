@@ -3,7 +3,10 @@ package app.notibridge.storage
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -24,17 +27,33 @@ interface SecretBox {
  * Stored blob is 12-byte IV followed by ciphertext and tag.
  * User authentication is off so a background send can decrypt.
  */
-class AndroidKeystoreSecretBox(
-    private val alias: String = "notibridge.master",
+class AndroidKeystoreSecretBox internal constructor(
+    private val alias: String,
+    private val keyLoader: (() -> SecretKey)?,
 ) : SecretBox {
-    private val store: KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    constructor(alias: String = "notibridge.master") : this(alias, null)
+
+    private val keyLock = Any()
+
+    @Volatile
+    private var cachedKey: SecretKey? = null
+
+    private val store: KeyStore by lazy {
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    }
 
     override fun encrypt(plain: ByteArray): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        val iv = cipher.iv
-        val body = cipher.doFinal(plain)
-        return iv + body
+        val activeKey = key()
+        return try {
+            cipher.init(Cipher.ENCRYPT_MODE, activeKey)
+            val iv = cipher.iv
+            val body = cipher.doFinal(plain)
+            iv + body
+        } catch (error: Exception) {
+            if (shouldInvalidate(error)) invalidateKey(activeKey)
+            throw error
+        }
     }
 
     override fun decrypt(cipher: ByteArray): ByteArray {
@@ -42,11 +61,38 @@ class AndroidKeystoreSecretBox(
         val iv = cipher.copyOfRange(0, IV_LEN)
         val body = cipher.copyOfRange(IV_LEN, cipher.size)
         val aes = Cipher.getInstance(TRANSFORMATION)
-        aes.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
-        return aes.doFinal(body)
+        val activeKey = key()
+        return try {
+            aes.init(Cipher.DECRYPT_MODE, activeKey, GCMParameterSpec(128, iv))
+            aes.doFinal(body)
+        } catch (error: Exception) {
+            if (shouldInvalidate(error)) invalidateKey(activeKey)
+            throw error
+        }
+    }
+
+    private fun shouldInvalidate(error: Throwable): Boolean =
+        (error is GeneralSecurityException && error !is AEADBadTagException) || error is ProviderException
+
+    private fun invalidateKey(failedKey: SecretKey) {
+        synchronized(keyLock) {
+            if (cachedKey === failedKey) {
+                cachedKey = null
+            }
+        }
     }
 
     private fun key(): SecretKey {
+        cachedKey?.let { return it }
+        return synchronized(keyLock) {
+            cachedKey?.let { return@synchronized it }
+            val loaded = keyLoader?.invoke() ?: loadOrCreateKeystoreKey()
+            cachedKey = loaded
+            loaded
+        }
+    }
+
+    private fun loadOrCreateKeystoreKey(): SecretKey {
         val existing = store.getKey(alias, null) as? SecretKey
         if (existing != null) return existing
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")

@@ -372,6 +372,25 @@ private fun SentChip() {
     }
 }
 
+internal enum class RetryBlockReason {
+    BODY_EXPIRED,
+    DESTINATION_MISSING,
+    DESTINATION_PAUSED,
+    DESTINATION_DISABLED,
+}
+
+internal fun checkRetryEligibility(
+    delivery: DeliveryEntity,
+    event: EventEntity,
+    destination: DestinationEntity?,
+): RetryBlockReason? = when {
+    delivery.bodyCipher == null && event.bodyCipher == null && event.bodyLen > 0 -> RetryBlockReason.BODY_EXPIRED
+    destination == null -> RetryBlockReason.DESTINATION_MISSING
+    destination.pausedReason != null -> RetryBlockReason.DESTINATION_PAUSED
+    !destination.enabled -> RetryBlockReason.DESTINATION_DISABLED
+    else -> null
+}
+
 @Composable
 fun ActivityDetailScreen(id: String, onBack: () -> Unit) {
     val colors = LocalNbColors.current
@@ -380,6 +399,7 @@ fun ActivityDetailScreen(id: String, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var event by remember(id) { mutableStateOf<EventEntity?>(null) }
     val deliveries by app.container.db.dao().observeDeliveriesFor(id).collectAsState(emptyList())
+    val destinations by app.container.db.dao().observeDestinations().collectAsState(emptyList())
     var revealed by rememberSaveable(id) { mutableStateOf(false) }
     var body by remember(id) { mutableStateOf("") }
     LaunchedEffect(id) {
@@ -409,7 +429,11 @@ fun ActivityDetailScreen(id: String, onBack: () -> Unit) {
         Text(current.sender.ifBlank { current.title }, style = MaterialTheme.typography.titleLarge, color = colors.ink)
         Spacer(Modifier.height(NbSpacing.md))
         if (revealed) {
-            Text(body, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+            if (current.bodyCipher == null && current.bodyLen > 0) {
+                Text(stringResource(R.string.activity_body_expired), style = MaterialTheme.typography.bodyLarge, color = colors.ink3)
+            } else {
+                Text(body, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+            }
             TextLink(stringResource(R.string.activity_hide)) { revealed = false }
         } else {
             TextLink(stringResource(R.string.activity_reveal)) { revealed = true }
@@ -422,13 +446,36 @@ fun ActivityDetailScreen(id: String, onBack: () -> Unit) {
             AttemptBlock(delivery)
             NbDivider()
         }
-        val retryable = deliveries.any { it.status == "DEAD" }
-        if (retryable) {
+        val destById = remember(destinations) { destinations.associateBy { it.id } }
+        val deadDeliveries = deliveries.filter { it.status == "DEAD" }
+        val eligible = deadDeliveries.filter { delivery ->
+            checkRetryEligibility(delivery, current, destById[delivery.destinationId]) == null
+        }
+        val blockReasons = deadDeliveries
+            .mapNotNull { delivery -> checkRetryEligibility(delivery, current, destById[delivery.destinationId]) }
+            .distinct()
+        if (blockReasons.isNotEmpty()) {
+            Spacer(Modifier.height(NbSpacing.md))
+            blockReasons.forEach { reason ->
+                val messageRes = when (reason) {
+                    RetryBlockReason.BODY_EXPIRED -> R.string.activity_retry_expired
+                    RetryBlockReason.DESTINATION_PAUSED -> R.string.activity_retry_paused
+                    RetryBlockReason.DESTINATION_DISABLED -> R.string.activity_retry_disabled
+                    RetryBlockReason.DESTINATION_MISSING -> R.string.activity_retry_missing_dest
+                }
+                Text(
+                    stringResource(messageRes),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colors.danger,
+                )
+            }
+        }
+        if (eligible.isNotEmpty()) {
             Spacer(Modifier.height(NbSpacing.lg))
             NbButton(stringResource(R.string.activity_retry), onClick = {
                 scope.launch {
                     val now = System.currentTimeMillis()
-                    deliveries.filter { it.status == "DEAD" }.forEach { delivery ->
+                    eligible.forEach { delivery ->
                         app.container.db.dao().updateDelivery(
                             id = delivery.id,
                             status = "PENDING",
