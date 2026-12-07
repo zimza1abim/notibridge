@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -33,9 +34,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.notibridge.R
+import app.notibridge.delivery.WebhookRequests
 import app.notibridge.theme.LocalNbColors
 import app.notibridge.theme.MetricStyle
 import app.notibridge.theme.NbSpacing
@@ -211,11 +215,31 @@ fun roleWord(role: String, packageName: String): String = when {
     else -> stringResource(R.string.apps_caption_app)
 }
 
+sealed interface TestConnectionResult {
+    data object Idle : TestConnectionResult
+    data object Running : TestConnectionResult
+    data class Success(val message: String) : TestConnectionResult
+    data class Failure(val message: String) : TestConnectionResult
+
+    companion object {
+        fun fromResponse(httpCode: Int?, errorClass: String?, snippet: String?): TestConnectionResult {
+            val message = WebhookRequests.describe(httpCode, errorClass, snippet)
+            return if (httpCode != null && httpCode in 200..299 && errorClass == null) {
+                Success(message)
+            } else {
+                Failure(message)
+            }
+        }
+    }
+}
+
 @Composable
 fun WebhookForm(
     title: String,
     body: String,
     step: String?,
+    preset: String,
+    onPreset: (String) -> Unit,
     url: String,
     onUrl: (String) -> Unit,
     key: String,
@@ -225,7 +249,9 @@ fun WebhookForm(
     onMode: (String) -> Unit,
     headerName: String,
     onHeaderName: (String) -> Unit,
-    note: String,
+    testResult: TestConnectionResult,
+    statusMessage: String,
+    statusIsError: Boolean,
     advancedOpen: Boolean,
     onToggleAdvanced: () -> Unit,
     onTest: () -> Unit,
@@ -236,30 +262,58 @@ fun WebhookForm(
     advanced: @Composable () -> Unit,
 ) {
     val colors = LocalNbColors.current
-    val ok = note.startsWith("Success")
     Column(
         Modifier
             .fillMaxSize()
             .background(colors.paper)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = NbSpacing.screenHorizontal),
     ) {
-        if (showBack) BackLink(onBack) else Spacer(Modifier.height(28.dp))
+        if (showBack) {
+            NbTopBar(title = title, onBack = onBack)
+        } else {
+            Spacer(Modifier.height(NbSpacing.xl))
+            Text(title, style = MaterialTheme.typography.titleLarge, color = colors.ink)
+        }
         if (step != null) {
             Text(step, style = MaterialTheme.typography.labelMedium, color = colors.ink3)
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(NbSpacing.xs))
         }
-        Text(title, style = MaterialTheme.typography.titleLarge, color = colors.ink)
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(NbSpacing.sm))
         Text(body, style = MaterialTheme.typography.bodyLarge, color = colors.ink2)
+        SectionLabel(stringResource(R.string.dest_preset_label))
+        NbSegmentedSelector(
+            options = listOf(
+                "custom" to stringResource(R.string.dest_preset_custom),
+                "grok" to stringResource(R.string.dest_preset_grok_label),
+            ),
+            selected = preset,
+            onSelect = onPreset,
+        )
         SectionLabel(stringResource(R.string.dest_url))
-        NbField(url, onUrl, stringResource(R.string.dest_url))
+        NbField(
+            value = url,
+            onValue = onUrl,
+            label = stringResource(R.string.dest_url),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Uri,
+                autoCorrectEnabled = false,
+                capitalization = KeyboardCapitalization.None,
+            ),
+        )
         if (mode != "manual") {
             SectionLabel(stringResource(R.string.dest_key))
-            NbField(key, onKey, stringResource(R.string.dest_key), secret = true)
-            if (keyStored && key.isBlank()) {
-                Text(stringResource(R.string.dest_key_set), color = colors.ink3, style = MaterialTheme.typography.labelSmall)
-            }
+            NbField(
+                value = key,
+                onValue = onKey,
+                label = stringResource(R.string.dest_key),
+                secret = true,
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    capitalization = KeyboardCapitalization.None,
+                ),
+                supportingText = if (keyStored && key.isBlank()) stringResource(R.string.dest_key_set) else null,
+            )
         }
         SectionLabel(stringResource(R.string.dest_mode))
         ChoiceRow(
@@ -273,37 +327,67 @@ fun WebhookForm(
             selected = mode == "header",
         ) { onMode("header") }
         if (mode == "header") {
-            Spacer(Modifier.height(8.dp))
-            NbField(headerName, onHeaderName, stringResource(R.string.dest_header_name))
+            Spacer(Modifier.height(NbSpacing.sm))
+            NbField(
+                value = headerName,
+                onValue = onHeaderName,
+                label = stringResource(R.string.dest_header_name),
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    capitalization = KeyboardCapitalization.None,
+                ),
+            )
         }
         ChoiceRow(
             title = stringResource(R.string.dest_mode_manual),
             detail = stringResource(R.string.dest_mode_manual_help),
             selected = mode == "manual",
         ) { onMode("manual") }
-        Spacer(Modifier.height(20.dp))
-        NbButton(stringResource(R.string.dest_test), onClick = onTest)
-        if (note.isNotBlank()) {
-            Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(NbSpacing.lg))
+        NbOutlinedButton(
+            text = if (testResult is TestConnectionResult.Running) {
+                stringResource(R.string.dest_testing)
+            } else {
+                stringResource(R.string.dest_test)
+            },
+            enabled = testResult !is TestConnectionResult.Running,
+            onClick = onTest,
+        )
+        when (testResult) {
+            is TestConnectionResult.Success -> {
+                Spacer(Modifier.height(NbSpacing.md))
+                Text(
+                    testResult.message,
+                    color = if (colors.dark) colors.mint else colors.ink,
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            }
+            is TestConnectionResult.Failure -> {
+                Spacer(Modifier.height(NbSpacing.md))
+                Text(testResult.message, color = colors.danger, style = MaterialTheme.typography.bodyLarge)
+            }
+            TestConnectionResult.Idle, TestConnectionResult.Running -> Unit
+        }
+        if (statusMessage.isNotBlank()) {
+            Spacer(Modifier.height(NbSpacing.sm))
             Text(
-                note,
-                color = when {
-                    ok && colors.dark -> colors.mint
-                    ok -> colors.ink
-                    else -> colors.danger
-                },
+                statusMessage,
+                color = if (statusIsError) colors.danger else colors.ink2,
                 style = MaterialTheme.typography.bodyLarge,
             )
         }
-        Spacer(Modifier.height(8.dp))
-        TextLink(stringResource(if (advancedOpen) R.string.dest_advanced_open else R.string.dest_advanced), onClick = onToggleAdvanced)
+        Spacer(Modifier.height(NbSpacing.sm))
+        TextLink(
+            stringResource(if (advancedOpen) R.string.dest_advanced_open else R.string.dest_advanced),
+            onClick = onToggleAdvanced,
+        )
         if (advancedOpen || mode == "manual") {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(NbSpacing.sm))
             advanced()
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(NbSpacing.lg))
         NbButton(primary, onClick = onPrimary)
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(NbSpacing.xl))
     }
 }
 

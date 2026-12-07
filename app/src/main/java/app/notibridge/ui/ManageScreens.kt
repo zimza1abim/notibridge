@@ -24,7 +24,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +48,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import app.notibridge.BuildConfig
@@ -70,6 +76,7 @@ import app.notibridge.core.TemplateRenderer
 import app.notibridge.core.Ulid
 import app.notibridge.delivery.WebhookRequests
 import app.notibridge.theme.LocalNbColors
+import app.notibridge.theme.NbSpacing
 import app.notibridge.pipeline.RecentRing
 import app.notibridge.pipeline.toCoreOrNull
 import app.notibridge.storage.AppSelectionEntity
@@ -637,34 +644,41 @@ fun DestinationsScreen(onBack: () -> Unit, onEdit: (String?) -> Unit) {
     val colors = LocalNbColors.current
     val app = LocalContext.current.applicationContext as NotiBridgeApp
     val rows by app.container.db.dao().observeDestinations().collectAsState(emptyList())
-    Column(Modifier.fillMaxSize().background(colors.paper).padding(horizontal = 24.dp)) {
-        BackLink(onBack)
-        Text(stringResource(R.string.dest_title), style = MaterialTheme.typography.titleLarge, color = colors.ink)
-        Spacer(Modifier.height(8.dp))
+    Column(Modifier.fillMaxSize().background(colors.paper).padding(horizontal = NbSpacing.screenHorizontal)) {
+        NbTopBar(title = stringResource(R.string.dest_title), onBack = onBack)
+        Spacer(Modifier.height(NbSpacing.xs))
         Text(stringResource(R.string.dest_lead), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(NbSpacing.lg))
         if (rows.isEmpty()) {
-            Text(stringResource(R.string.dest_empty), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
-            Spacer(Modifier.height(24.dp))
-            LineFlower()
-        }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            rows.forEach { row ->
-                Column(
-                    Modifier.fillMaxWidth().clickable { onEdit(row.id) }.padding(vertical = 14.dp),
-                ) {
-                    Text(row.name, color = colors.ink, style = MaterialTheme.typography.bodyLarge)
-                    val host = runCatching { Uri.parse(row.url).host }.getOrNull().orEmpty()
-                    Text(
-                        if (row.pausedReason != null) stringResource(R.string.dest_paused) else host,
-                        color = if (row.pausedReason != null) colors.danger else colors.ink3,
-                        style = MaterialTheme.typography.labelSmall,
-                    )
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.dest_empty), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
+                Spacer(Modifier.height(NbSpacing.xl))
+                LineFlower()
+            }
+        } else {
+            LazyColumn(Modifier.weight(1f)) {
+                itemsIndexed(rows, key = { _, row -> row.id }) { index, row ->
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.Button, onClickLabel = row.name) { onEdit(row.id) }
+                            .padding(vertical = NbSpacing.md),
+                    ) {
+                        Text(row.name, color = colors.ink, style = MaterialTheme.typography.bodyLarge)
+                        val host = runCatching { Uri.parse(row.url).host }.getOrNull().orEmpty()
+                        Text(
+                            if (row.pausedReason != null) stringResource(R.string.dest_paused) else host,
+                            color = if (row.pausedReason != null) colors.danger else colors.ink3,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    if (index != rows.lastIndex) NbDivider()
                 }
             }
         }
+        Spacer(Modifier.height(NbSpacing.sm))
         NbButton(stringResource(R.string.dest_add)) { onEdit(null) }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(NbSpacing.lg))
     }
 }
 
@@ -695,55 +709,58 @@ fun WebhookEditor(
     val view = LocalView.current
     val app = context.applicationContext as NotiBridgeApp
     val scope = rememberCoroutineScope()
-    var loaded by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("") }
-    var method by remember { mutableStateOf("POST") }
-    var enabled by remember { mutableStateOf(true) }
-    var mode by remember { mutableStateOf("bearer") }
-    var headerName by remember { mutableStateOf("X-Api-Key") }
-    var grokKey by remember { mutableStateOf("") }
-    var hmacOn by remember { mutableStateOf(false) }
+    var loaded by rememberSaveable(id) { mutableStateOf(false) }
+    var name by rememberSaveable(id) { mutableStateOf("") }
+    var url by rememberSaveable(id) { mutableStateOf("") }
+    var method by rememberSaveable(id) { mutableStateOf("POST") }
+    var enabled by rememberSaveable(id) { mutableStateOf(true) }
+    var presetChoice by rememberSaveable(id) { mutableStateOf("custom") }
+    var mode by rememberSaveable(id) { mutableStateOf("bearer") }
+    var headerName by rememberSaveable(id) { mutableStateOf("X-Api-Key") }
+    var keyInput by remember { mutableStateOf("") }
+    var hmacOn by rememberSaveable(id) { mutableStateOf(false) }
     var hmacSecret by remember { mutableStateOf("") }
-    var hmacStored by remember { mutableStateOf(false) }
-    var cooldown by remember { mutableStateOf("0") }
-    var cap by remember { mutableStateOf("60") }
-    var timeout by remember { mutableStateOf("15000") }
-    var template by remember { mutableStateOf("") }
-    var headers by remember { mutableStateOf(listOf<HeaderDraft>()) }
-    var note by remember { mutableStateOf("") }
-    var paused by remember { mutableStateOf<String?>(null) }
-    var showMore by remember { mutableStateOf(false) }
-    var savedId by remember { mutableStateOf(id) }
-    if (!loaded) {
-        loaded = true
-        if (id != null) {
-            scope.launch {
-                val row = app.container.db.dao().destination(id) ?: return@launch
-                name = row.name
-                url = row.url
-                method = row.method
-                enabled = row.enabled
-                mode = modeOf(row.preset)
-                headerName = headerNameOf(row.preset)
-                hmacOn = row.hmacEnabled
-                hmacStored = row.hmacSecretCipher != null
-                cooldown = row.cooldownSec.toString()
-                cap = row.hourlyCap.toString()
-                timeout = row.timeoutMs.toString()
-                template = row.template.orEmpty()
-                paused = row.pausedReason
-                showMore = row.hmacEnabled || !row.template.isNullOrBlank() || row.method != "POST"
-                headers = app.container.db.dao().headers(id).map { header ->
-                    HeaderDraft(
-                        id = header.id,
-                        name = header.name,
-                        value = if (header.isSecret) "" else runCatching { app.container.secrets.decryptText(header.valueCipher) }.getOrDefault(""),
-                        secret = header.isSecret,
-                        keepCipher = if (header.isSecret) header.valueCipher else null,
-                    )
-                }
+    var hmacStored by rememberSaveable(id) { mutableStateOf(false) }
+    var cooldown by rememberSaveable(id) { mutableStateOf("0") }
+    var cap by rememberSaveable(id) { mutableStateOf("60") }
+    var timeout by rememberSaveable(id) { mutableStateOf("15000") }
+    var template by rememberSaveable(id) { mutableStateOf("") }
+    var headers by remember(id) { mutableStateOf(listOf<HeaderDraft>()) }
+    var testResult by remember(id) { mutableStateOf<TestConnectionResult>(TestConnectionResult.Idle) }
+    var statusMessage by remember(id) { mutableStateOf("") }
+    var statusIsError by remember(id) { mutableStateOf(false) }
+    var paused by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    var showMore by rememberSaveable(id) { mutableStateOf(false) }
+    var savedId by rememberSaveable(id) { mutableStateOf(id) }
+    var askDelete by remember { mutableStateOf(false) }
+    LaunchedEffect(id) {
+        if (id != null && !loaded) {
+            val row = app.container.db.dao().destination(id) ?: return@LaunchedEffect
+            name = row.name
+            url = row.url
+            method = row.method
+            enabled = row.enabled
+            mode = modeOf(row.preset)
+            presetChoice = if (mode == "bearer" && row.preset == "grok") "grok" else "custom"
+            headerName = headerNameOf(row.preset)
+            hmacOn = row.hmacEnabled
+            hmacStored = row.hmacSecretCipher != null
+            cooldown = row.cooldownSec.toString()
+            cap = row.hourlyCap.toString()
+            timeout = row.timeoutMs.toString()
+            template = row.template.orEmpty()
+            paused = row.pausedReason
+            showMore = row.hmacEnabled || !row.template.isNullOrBlank() || row.method != "POST"
+            headers = app.container.db.dao().headers(id).map { header ->
+                HeaderDraft(
+                    id = header.id,
+                    name = header.name,
+                    value = if (header.isSecret) "" else runCatching { app.container.secrets.decryptText(header.valueCipher) }.getOrDefault(""),
+                    secret = header.isSecret,
+                    keepCipher = if (header.isSecret) header.valueCipher else null,
+                )
             }
+            loaded = true
         }
     }
     val badJson = stringResource(R.string.dest_bad_json)
@@ -754,17 +771,25 @@ fun WebhookEditor(
     val testTitle = stringResource(R.string.test_title)
     val colors = LocalNbColors.current
     suspend fun persist(): String = saveDestination(
-        app, savedId, name, url, method, enabled, mode, headerName, grokKey,
+        app, savedId, name, url, method, enabled, mode, headerName, keyInput,
         hmacOn, hmacSecret, hmacStored, cooldown, cap, timeout, template, headers, paused,
     )
     WebhookForm(
         title = stringResource(R.string.dest_title),
         body = intro,
         step = stepLabel,
+        preset = presetChoice,
+        onPreset = { next ->
+            presetChoice = next
+            if (next == "grok") {
+                mode = "bearer"
+                method = "POST"
+            }
+        },
         url = url,
         onUrl = { url = it },
-        key = grokKey,
-        onKey = { grokKey = it },
+        key = keyInput,
+        onKey = { keyInput = it },
         keyStored = headers.any { draft ->
             draft.keepCipher != null && when (mode) {
                 "header" -> draft.name.equals(headerName, true)
@@ -774,41 +799,49 @@ fun WebhookEditor(
         mode = mode,
         onMode = {
             mode = it
+            if (it != "bearer") presetChoice = "custom"
             if (it == "manual") showMore = true
         },
         headerName = headerName,
         onHeaderName = { headerName = it },
-        note = note,
+        testResult = testResult,
+        statusMessage = statusMessage,
+        statusIsError = statusIsError,
         advancedOpen = showMore,
         onToggleAdvanced = { showMore = !showMore },
         onTest = {
-            val validation = validateDestinationInput(url, mode, headerName, grokKey, headers)
+            val validation = validateDestinationInput(url, mode, headerName, keyInput, headers)
             if (validation != null) {
-                note = when (validation) {
+                testResult = TestConnectionResult.Idle
+                statusMessage = when (validation) {
                     DestinationValidationError.INVALID_URL -> needUrl
                     DestinationValidationError.INVALID_HEADER -> badHeader
                 }
+                statusIsError = true
                 view.performHapticFeedback(HapticFeedbackConstants.REJECT)
                 return@WebhookForm
             }
             val clean = WebhookRequests.normalizeUrl(url)
             url = clean
+            statusMessage = ""
+            statusIsError = false
+            testResult = TestConnectionResult.Running
             scope.launch {
                 val result = try {
                     savedId = persist()
                     val current = savedId
                     if (current == null) {
-                        WebhookRequests.describe(400, "config", null)
+                        TestConnectionResult.Failure(WebhookRequests.describe(400, "config", null))
                     } else {
-                        testDestination(app, current, testTitle, testBody)
+                        testDestinationResult(app, current, testTitle, testBody)
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    WebhookRequests.describe(400, "config", error.message)
+                    TestConnectionResult.Failure(WebhookRequests.describe(400, "config", error.message))
                 }
-                note = result
-                if (result.startsWith("Success")) {
+                testResult = result
+                if (result is TestConnectionResult.Success) {
                     app.container.settings.setConnectionTested(true)
                 } else {
                     view.performHapticFeedback(HapticFeedbackConstants.REJECT)
@@ -818,15 +851,17 @@ fun WebhookEditor(
         primary = primaryLabel,
         onPrimary = {
             if (template.isNotBlank() && TemplateRenderer.looksLikeJson(template) && !TemplateRenderer.jsonWellFormed(stripTokens(template))) {
-                note = badJson
+                statusMessage = badJson
+                statusIsError = true
                 return@WebhookForm
             }
-            val validation = validateDestinationInput(url, mode, headerName, grokKey, headers)
+            val validation = validateDestinationInput(url, mode, headerName, keyInput, headers)
             if (validation != null) {
-                note = when (validation) {
+                statusMessage = when (validation) {
                     DestinationValidationError.INVALID_URL -> needUrl
                     DestinationValidationError.INVALID_HEADER -> badHeader
                 }
+                statusIsError = true
                 view.performHapticFeedback(HapticFeedbackConstants.REJECT)
                 return@WebhookForm
             }
@@ -834,7 +869,8 @@ fun WebhookEditor(
             url = clean
             scope.launch {
                 savedId = persist()
-                note = savedText
+                statusMessage = savedText
+                statusIsError = false
                 onPrimaryDone()
             }
         },
@@ -843,7 +879,8 @@ fun WebhookEditor(
         advanced = {
             if (paused != null) {
                 Text(stringResource(R.string.dest_paused), color = colors.danger, style = MaterialTheme.typography.bodyLarge)
-                TextLink(stringResource(R.string.dest_enabled)) {
+                Spacer(Modifier.height(NbSpacing.xs))
+                NbOutlinedButton(stringResource(R.string.dest_resume)) {
                     scope.launch {
                         val target = savedId ?: return@launch
                         app.container.db.dao().setPaused(target, null)
@@ -851,7 +888,38 @@ fun WebhookEditor(
                         paused = null
                     }
                 }
+                Spacer(Modifier.height(NbSpacing.md))
             }
+            NbField(name, { name = it }, stringResource(R.string.dest_name), supportingText = stringResource(R.string.dest_name_help))
+            Spacer(Modifier.height(NbSpacing.md))
+            SectionLabel(stringResource(R.string.dest_method))
+            NbSegmentedSelector(
+                options = listOf("POST" to "POST", "PUT" to "PUT", "PATCH" to "PATCH"),
+                selected = method,
+                onSelect = { method = it },
+            )
+            Spacer(Modifier.height(NbSpacing.md))
+            NbField(
+                value = cap,
+                onValue = { cap = it },
+                label = stringResource(R.string.dest_cap),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+            Spacer(Modifier.height(NbSpacing.sm))
+            NbField(
+                value = cooldown,
+                onValue = { cooldown = it },
+                label = stringResource(R.string.dest_cooldown),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+            Spacer(Modifier.height(NbSpacing.sm))
+            NbField(
+                value = timeout,
+                onValue = { timeout = it },
+                label = stringResource(R.string.dest_timeout),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+            Spacer(Modifier.height(NbSpacing.md))
             headers.forEachIndexed { index, header ->
                 val hidden = when (mode) {
                     "bearer" -> header.name.equals("Authorization", true)
@@ -859,13 +927,14 @@ fun WebhookEditor(
                     else -> false
                 }
                 if (hidden) return@forEachIndexed
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(NbSpacing.sm))
                 NbField(
                     header.name,
                     { value -> headers = headers.replace(index) { it.copy(name = value) } },
                     stringResource(R.string.dest_header_name),
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, capitalization = KeyboardCapitalization.None),
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(NbSpacing.xs))
                 NbField(
                     header.value,
                     { value -> headers = headers.replace(index) { it.copy(value = value, keepCipher = null) } },
@@ -875,37 +944,56 @@ fun WebhookEditor(
                         stringResource(R.string.dest_header_value)
                     },
                     secret = header.secret,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, capitalization = KeyboardCapitalization.None),
                 )
+                TextLink(stringResource(R.string.dest_remove_header), danger = true) {
+                    headers = headers.filterIndexed { i, _ -> i != index }
+                }
             }
             TextLink(stringResource(R.string.dest_add_header)) {
                 headers = headers + HeaderDraft(Ulid.generate(), "", "", secret = true, keepCipher = null)
             }
-            Spacer(Modifier.height(8.dp))
-            TextLink(stringResource(R.string.dest_method) + " " + method) {
-                method = when (method) {
-                    "POST" -> "PUT"
-                    "PUT" -> "PATCH"
-                    else -> "POST"
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.dest_hmac), color = colors.ink, style = MaterialTheme.typography.bodyLarge)
-                    Text(stringResource(R.string.dest_hmac_help), color = colors.ink3, style = MaterialTheme.typography.labelSmall)
-                }
-                NbSwitch(hmacOn) { hmacOn = it }
-            }
+            NbDivider()
+            NbSwitchRow(
+                title = stringResource(R.string.dest_hmac),
+                detail = stringResource(R.string.dest_hmac_help),
+                checked = hmacOn,
+                onCheckedChange = { hmacOn = it },
+            )
             if (hmacOn) {
                 NbField(hmacSecret, { hmacSecret = it }, stringResource(R.string.dest_hmac_secret), secret = true)
+                Spacer(Modifier.height(NbSpacing.sm))
             }
-            Spacer(Modifier.height(8.dp))
             NbField(template, { template = it }, stringResource(R.string.dest_template))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.dest_enabled), modifier = Modifier.weight(1f), color = colors.ink)
-                NbSwitch(enabled) { enabled = it }
+            NbSwitchRow(
+                title = stringResource(R.string.dest_enabled),
+                checked = enabled,
+                onCheckedChange = { enabled = it },
+            )
+            if (savedId != null && stepLabel == null) {
+                Spacer(Modifier.height(NbSpacing.md))
+                NbOutlinedButton(stringResource(R.string.dest_delete), danger = true) {
+                    askDelete = true
+                }
             }
         },
     )
+    if (askDelete) {
+        NbConfirmDialog(
+            title = stringResource(R.string.dest_delete_confirm_title),
+            body = stringResource(R.string.dest_delete_confirm_body),
+            confirmLabel = stringResource(R.string.dest_delete),
+            onConfirm = {
+                askDelete = false
+                val target = savedId ?: return@NbConfirmDialog
+                scope.launch {
+                    app.container.db.dao().deleteDestination(target)
+                    onBack()
+                }
+            },
+            onDismiss = { askDelete = false },
+        )
+    }
 }
 
 private fun modeOf(preset: String): String = when {
@@ -1059,12 +1147,25 @@ internal fun validateDestinationInput(
     return null
 }
 
-internal suspend fun testDestination(app: NotiBridgeApp, id: String, title: String, bodyText: String): String {
+internal suspend fun testDestination(app: NotiBridgeApp, id: String, title: String, bodyText: String): String =
+    when (val result = testDestinationResult(app, id, title, bodyText)) {
+        is TestConnectionResult.Success -> result.message
+        is TestConnectionResult.Failure -> result.message
+        TestConnectionResult.Idle, TestConnectionResult.Running -> WebhookRequests.describe(400, "config", null)
+    }
+
+internal suspend fun testDestinationResult(
+    app: NotiBridgeApp,
+    id: String,
+    title: String,
+    bodyText: String,
+): TestConnectionResult {
     return try {
         val dao = app.container.db.dao()
-        val destination = dao.destination(id) ?: return WebhookRequests.describe(null, "config", null)
+        val destination = dao.destination(id)
+            ?: return TestConnectionResult.Failure(WebhookRequests.describe(null, "config", null))
         val parsedUrl = WebhookRequests.parseHttpsUrl(destination.url)
-            ?: return WebhookRequests.describe(400, "config", null)
+            ?: return TestConnectionResult.Failure(WebhookRequests.describe(400, "config", null))
         val clean = parsedUrl.toString()
         val now = System.currentTimeMillis()
         val bytes = PayloadBuilder.build(
@@ -1114,11 +1215,11 @@ internal suspend fun testDestination(app: NotiBridgeApp, id: String, title: Stri
         val wire = withContext(Dispatchers.IO) {
             app.container.webhook.sendSuspend(clean, destination.method, bytes, headers, destination.timeoutMs)
         }
-        WebhookRequests.describe(wire.attempt.httpCode, wire.errorClass, wire.snippet)
+        TestConnectionResult.fromResponse(wire.attempt.httpCode, wire.errorClass, wire.snippet)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Exception) {
-        WebhookRequests.describe(400, "config", error.message)
+        TestConnectionResult.Failure(WebhookRequests.describe(400, "config", error.message))
     }
 }
 

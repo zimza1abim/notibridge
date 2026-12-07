@@ -137,4 +137,13 @@ class WebhookClientTest {
         assertFalse(WebhookRequests.isValidHeader("X-Key", "한글"))
         assertTrue(WebhookRequests.isValidHeader("X-Key", "ascii-token_123"))
     }
+
+    @Test
+    fun testConnectionResultClassifiesWithoutEnglishPrefixMatching() {
+        assertTrue(app.notibridge.ui.TestConnectionResult.fromResponse(200, null, "{}") is app.notibridge.ui.TestConnectionResult.Success)
+        assertTrue(app.notibridge.ui.TestConnectionResult.fromResponse(204, null, null) is app.notibridge.ui.TestConnectionResult.Success)
+        assertTrue(app.notibridge.ui.TestConnectionResult.fromResponse(401, "http", "denied") is app.notibridge.ui.TestConnectionResult.Failure)
+        assertTrue(app.notibridge.ui.TestConnectionResult.fromResponse(400, "config", null) is app.notibridge.ui.TestConnectionResult.Failure)
+        assertTrue(app.notibridge.ui.TestConnectionResult.fromResponse(null, "network", null) is app.notibridge.ui.TestConnectionResult.Failure)
+    }
 }

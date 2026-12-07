@@ -223,8 +223,17 @@
     <string name="dest_bad_json">The template JSON is broken.</string>
     <string name="dest_save">Save</string>
     <string name="dest_paused">Paused</string>
+    <string name="dest_resume">Resume webhook</string>
     <string name="dest_enabled">Use this webhook</string>
     <string name="dest_timeout">Timeout (ms)</string>
+    <string name="dest_delete">Delete webhook</string>
+    <string name="dest_delete_confirm_title">Delete this webhook?</string>
+    <string name="dest_delete_confirm_body">Rules pointing to this webhook will stop forwarding until you assign another webhook.</string>
+    <string name="dest_remove_header">Remove header</string>
+    <string name="dest_testing">Sending test…</string>
+    <string name="dest_preset_label">Preset</string>
+    <string name="dest_preset_custom">Custom</string>
+    <string name="dest_preset_grok_label">Grok Bot</string>
 
     <string name="settings_title">Settings</string>
     <string name="settings_theme">Appearance</string>
