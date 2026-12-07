@@ -1293,17 +1293,31 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit) {
     val scope = rememberCoroutineScope()
     val settings by app.container.settings.flow.collectAsState(app.container.settings.current())
     var note by remember { mutableStateOf("") }
+    var noteIsError by remember { mutableStateOf(false) }
     var openPicker by remember { mutableStateOf<SettingsPicker?>(null) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
             scope.launch {
-                exportConfig(context, app, uri)
-                note = context.getString(R.string.settings_export_note)
+                val ok = exportConfig(context, app, uri)
+                if (ok) {
+                    note = context.getString(R.string.settings_export_done)
+                    noteIsError = false
+                } else {
+                    note = context.getString(R.string.settings_export_failed)
+                    noteIsError = true
+                }
             }
         }
     }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch { importConfig(context, app, uri) }
+        if (uri != null) {
+            scope.launch {
+                val outcome = importConfig(context, app, uri)
+                val formatted = formatImportOutcome(context, outcome)
+                note = formatted.first
+                noteIsError = formatted.second
+            }
+        }
     }
     Column(
         Modifier
@@ -1344,13 +1358,13 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit) {
         NbDivider()
         SettingRow(stringResource(R.string.settings_export), stringResource(R.string.settings_export_note)) { export.launch("notibridge.json") }
         NbDivider()
-        SettingRow(stringResource(R.string.settings_import), stringResource(R.string.settings_export_note)) {
+        SettingRow(stringResource(R.string.settings_import), stringResource(R.string.settings_import_note)) {
             import.launch(arrayOf("application/json", "*/*"))
         }
         NbDivider()
         if (note.isNotBlank()) {
             Spacer(Modifier.height(NbSpacing.sm))
-            Text(note, color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
+            Text(note, color = if (noteIsError) colors.danger else colors.ink2, style = MaterialTheme.typography.bodyLarge)
         }
         TextLink(stringResource(R.string.settings_diag)) { onOpen(Screen.Diagnostics) }
         TextLink(stringResource(R.string.settings_about)) { onOpen(Screen.License) }
@@ -1547,7 +1561,24 @@ private data class ExportApp(
     val role: String,
 )
 
-private suspend fun exportConfig(context: Context, app: NotiBridgeApp, uri: Uri) {
+internal enum class ImportFailureReason {
+    READ_FAILED,
+    INVALID_FORMAT,
+}
+
+internal sealed interface ImportOutcome {
+    data class Success(
+        val destinations: Int,
+        val rules: Int,
+        val apps: Int,
+        val needsCredentialReentry: Boolean,
+        val missingDestinationRules: Int,
+    ) : ImportOutcome
+
+    data class Failure(val reason: ImportFailureReason) : ImportOutcome
+}
+
+private suspend fun exportConfig(context: Context, app: NotiBridgeApp, uri: Uri): Boolean = runCatching {
     val dao = app.container.db.dao()
     val destinations = dao.destinations().map { row ->
         ExportDest(
@@ -1568,13 +1599,17 @@ private suspend fun exportConfig(context: Context, app: NotiBridgeApp, uri: Uri)
     val apps = dao.observeApps().first().map { ExportApp(it.packageName, it.label, it.enabled, it.role) }
     val file = ExportFile(destinations = destinations, rules = rules, apps = apps)
     val json = CoreJson.encodeToString(ExportFile.serializer(), file)
-    context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
-}
+    withContext(Dispatchers.IO) {
+        val stream = context.contentResolver.openOutputStream(uri) ?: error("cannot open output stream")
+        stream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+    }
+}.isSuccess
 
-private suspend fun importConfig(context: Context, app: NotiBridgeApp, uri: Uri) {
-    val text = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: return
-    val file = runCatching { CoreJson.decodeFromString(ExportFile.serializer(), text) }.getOrNull() ?: return
-    val dao = app.container.db.dao()
+internal suspend fun importConfigJson(text: String, dao: app.notibridge.storage.BridgeDao): ImportOutcome {
+    if (text.isBlank()) return ImportOutcome.Failure(ImportFailureReason.INVALID_FORMAT)
+    val file = runCatching { CoreJson.decodeFromString(ExportFile.serializer(), text) }.getOrNull()
+        ?: return ImportOutcome.Failure(ImportFailureReason.INVALID_FORMAT)
+    if (file.version < 1) return ImportOutcome.Failure(ImportFailureReason.INVALID_FORMAT)
     file.destinations.forEach { row ->
         dao.upsertDestination(
             DestinationEntity(
@@ -1599,5 +1634,44 @@ private suspend fun importConfig(context: Context, app: NotiBridgeApp, uri: Uri)
         dao.upsertApp(
             AppSelectionEntity(row.packageName, row.label, row.enabled, row.role, System.currentTimeMillis()),
         )
+    }
+    val knownDestIds = dao.destinations().map { it.id }.toSet()
+    val missingDestRules = file.rules.count { rule ->
+        rule.destinationId.isNotBlank() && rule.destinationId !in knownDestIds
+    }
+    return ImportOutcome.Success(
+        destinations = file.destinations.size,
+        rules = file.rules.size,
+        apps = file.apps.size,
+        needsCredentialReentry = file.destinations.isNotEmpty(),
+        missingDestinationRules = missingDestRules,
+    )
+}
+
+private suspend fun importConfig(context: Context, app: NotiBridgeApp, uri: Uri): ImportOutcome {
+    val text = runCatching {
+        withContext(Dispatchers.IO) {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+        }
+    }.getOrNull() ?: return ImportOutcome.Failure(ImportFailureReason.READ_FAILED)
+    return importConfigJson(text, app.container.db.dao())
+}
+
+internal fun formatImportOutcome(context: Context, outcome: ImportOutcome): Pair<String, Boolean> = when (outcome) {
+    is ImportOutcome.Failure -> when (outcome.reason) {
+        ImportFailureReason.READ_FAILED -> context.getString(R.string.settings_import_read_failed) to true
+        ImportFailureReason.INVALID_FORMAT -> context.getString(R.string.settings_import_invalid) to true
+    }
+    is ImportOutcome.Success -> {
+        val parts = mutableListOf(
+            context.getString(R.string.settings_import_done, outcome.destinations, outcome.rules, outcome.apps),
+        )
+        if (outcome.needsCredentialReentry) {
+            parts.add(context.getString(R.string.settings_import_reenter_keys))
+        }
+        if (outcome.missingDestinationRules > 0) {
+            parts.add(context.getString(R.string.settings_import_missing_dest, outcome.missingDestinationRules))
+        }
+        parts.joinToString("\n") to (outcome.missingDestinationRules > 0)
     }
 }

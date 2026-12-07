@@ -203,7 +203,15 @@
     <string name="settings_quiet_help">이 시간 동안 전송을 보류했다가 끝난 뒤 보냅니다. 기본값은 23:00~07:00입니다.</string>
     <string name="settings_export">설정 내보내기</string>
     <string name="settings_import">설정 가져오기</string>
-    <string name="settings_export_note">비밀값은 제외됩니다.</string>
+    <string name="settings_export_note">헤더 키와 HMAC 비밀키는 제외되지만, 웹훅 URL(URL에 포함된 토큰 포함)은 평문으로 저장됩니다.</string>
+    <string name="settings_export_done">내보냈어요. 헤더 키와 HMAC 비밀키는 제외되었고 웹훅 URL은 평문으로 저장되었으니 파일을 안전하게 보관하세요.</string>
+    <string name="settings_export_failed">내보내기 파일을 저장하지 못했어요.</string>
+    <string name="settings_import_note">JSON에서 웹훅·규칙·앱 설정을 불러옵니다. 가져온 뒤 키와 HMAC 비밀키를 다시 입력해야 해요.</string>
+    <string name="settings_import_read_failed">선택한 파일을 읽지 못했어요.</string>
+    <string name="settings_import_invalid">가져오기 실패: 올바른 NotiBridge 설정 JSON 파일이 아니에요.</string>
+    <string name="settings_import_done">웹훅 %1$d개, 규칙 %2$d개, 앱 %3$d개를 가져왔어요.</string>
+    <string name="settings_import_reenter_keys">가져온 웹훅의 헤더 키와 HMAC 비밀키를 다시 입력해 주세요.</string>
+    <string name="settings_import_missing_dest">주의: 규칙 %1$d건이 존재하지 않는 웹훅을 가리키고 있어요. 웹훅을 다시 지정해야 전송됩니다.</string>
     <string name="settings_diag">진단</string>
     <string name="settings_about">앱 정보</string>
     <string name="settings_version">버전 %1$s</string>

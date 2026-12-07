@@ -203,7 +203,15 @@
     <string name="settings_quiet_help">Hold deliveries during quiet hours instead of sending. Default is 23:00 to 07:00.</string>
     <string name="settings_export">Export</string>
     <string name="settings_import">Import</string>
-    <string name="settings_export_note">Secrets are excluded.</string>
+    <string name="settings_export_note">Header keys and HMAC secrets are excluded, but webhook URLs (including any tokens in the URL) are exported in plain text.</string>
+    <string name="settings_export_done">Exported. Header keys and HMAC secrets were excluded, while webhook URLs were saved in plain text — store the file safely.</string>
+    <string name="settings_export_failed">Could not write the export file.</string>
+    <string name="settings_import_note">Restore webhooks, rules, and apps from JSON. Re-enter keys and HMAC secrets after importing.</string>
+    <string name="settings_import_read_failed">Could not read the selected file.</string>
+    <string name="settings_import_invalid">Import failed: the file is not a valid NotiBridge backup JSON.</string>
+    <string name="settings_import_done">Imported %1$d webhooks, %2$d rules, and %3$d apps.</string>
+    <string name="settings_import_reenter_keys">Re-enter header keys and HMAC secrets for imported webhooks.</string>
+    <string name="settings_import_missing_dest">Warning: %1$d rule(s) reference a missing webhook and will not deliver until reassigned.</string>
     <string name="settings_diag">Diagnostics</string>
     <string name="settings_about">About</string>
     <string name="settings_version">Version %1$s</string>
