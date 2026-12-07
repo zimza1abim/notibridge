@@ -74,9 +74,16 @@ object SafeRegex {
         val clipped = clipSafely(input, MAX_INPUT)
         return when (val outcome = replaceStrict(pattern, clipped, replacement)) {
             is ReplaceOutcome.Applied -> outcome.text
-            ReplaceOutcome.Failed -> if (clipped.isEmpty()) "" else replacement.ifBlank { FAIL_CLOSED_MASK }
+            ReplaceOutcome.Failed -> if (clipped.isEmpty()) "" else failClosedText(replacement)
         }
     }
+
+    /**
+     * Text that replaces the whole body when a mask cannot run. Uses the rule's replacement only
+     * when it is literal text; group references like `$1` have no match to fill, so they fall back.
+     */
+    fun failClosedText(replacement: String): String =
+        if (replacement.isBlank() || replacement.contains('$') || replacement.contains('\\')) FAIL_CLOSED_MASK else replacement
 
     /**
      * Validates a user-authored regex pattern before saving or importing.

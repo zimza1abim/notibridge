@@ -92,4 +92,12 @@ class SafeRegexTest {
         assertEquals(SafeRegex.FAIL_CLOSED_MASK, SafeRegex.replace("(", secret, ""))
         assertEquals("", SafeRegex.replace("(?<=code:)\\d+", "", "[SECRET]"))
     }
+
+    @Test
+    fun failClosedTextUsesOnlyLiteralReplacements() {
+        assertEquals("***", SafeRegex.failClosedText("***"))
+        assertEquals(SafeRegex.FAIL_CLOSED_MASK, SafeRegex.failClosedText(""))
+        assertEquals(SafeRegex.FAIL_CLOSED_MASK, SafeRegex.failClosedText("$1-***"))
+        assertEquals(SafeRegex.FAIL_CLOSED_MASK, SafeRegex.replace("(?<=code:)\\d+", "code:123456", "$1"))
+    }
 }

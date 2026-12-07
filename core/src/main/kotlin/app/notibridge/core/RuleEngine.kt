@@ -119,7 +119,7 @@ object RuleEngine {
                 }
                 SafeRegex.ReplaceOutcome.Failed -> {
                     if (body.isNotEmpty()) {
-                        body = mask.replace.ifBlank { SafeRegex.FAIL_CLOSED_MASK }
+                        body = SafeRegex.failClosedText(mask.replace)
                         masked = true
                     }
                     truncated = false
