@@ -1,0 +1,1233 @@
+package app.notibridge.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.provider.Telephony
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import app.notibridge.BuildConfig
+import app.notibridge.NotiBridgeApp
+import app.notibridge.R
+import app.notibridge.core.Condition
+import app.notibridge.core.CoreJson
+import app.notibridge.core.EventKind
+import app.notibridge.core.Field
+import app.notibridge.core.Incoming
+import app.notibridge.core.MatchExpr
+import app.notibridge.core.MatchGroup
+import app.notibridge.core.Op
+import app.notibridge.core.OtpPolicy
+import app.notibridge.core.PayloadBuilder
+import app.notibridge.core.PayloadInput
+import app.notibridge.core.Rule
+import app.notibridge.core.RuleEngine
+import app.notibridge.core.ScopeKind
+import app.notibridge.core.Signer
+import app.notibridge.core.TemplateRenderer
+import app.notibridge.core.Ulid
+import app.notibridge.delivery.WebhookRequests
+import app.notibridge.theme.LocalNbColors
+import app.notibridge.pipeline.toCoreOrNull
+import app.notibridge.storage.AppSelectionEntity
+import app.notibridge.storage.BridgeSettings
+import app.notibridge.storage.DestinationEntity
+import app.notibridge.storage.HeaderEntity
+import app.notibridge.storage.RuleEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+private data class InstalledApp(val packageName: String, val label: String)
+
+@Composable
+fun AppsScreen(
+    showBack: Boolean = true,
+    onDone: (() -> Unit)? = null,
+    onBack: () -> Unit = {},
+) {
+    val context = LocalContext.current
+    val app = context.applicationContext as NotiBridgeApp
+    val scope = rememberCoroutineScope()
+    val selected by app.container.db.dao().observeApps().collectAsState(emptyList())
+    var query by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) { seedMessaging(app, context) }
+    val installed = remember { loadInstalled(context) }
+    val byPackage = selected.associateBy { it.packageName }
+    val shown = installed.filter {
+        query.isBlank() || it.label.contains(query, true) || it.packageName.contains(query, true)
+    }.sortedWith(
+        compareByDescending<InstalledApp> { messagingRank(byPackage[it.packageName]?.role, it.packageName) }
+            .thenByDescending { byPackage[it.packageName]?.enabled == true }
+            .thenBy { it.label.lowercase() },
+    )
+    val both = stringResource(R.string.apps_caption_both)
+    val sms = stringResource(R.string.apps_caption_sms)
+    val rcs = stringResource(R.string.apps_caption_rcs)
+    val rows = shown.map { item ->
+        val row = byPackage[item.packageName]
+        val role = row?.role ?: "APP"
+        PickRow(
+            packageName = item.packageName,
+            label = item.label,
+            role = role,
+            enabled = row?.enabled == true,
+            caption = when {
+                item.packageName == "com.google.android.apps.messaging" -> both
+                role == "MESSAGING" -> sms
+                role == "RCS" -> rcs
+                else -> item.packageName
+            },
+        )
+    }
+    AppPickBody(
+        step = if (onDone != null) stringResource(R.string.onboard_step, 2) else null,
+        title = stringResource(if (onDone != null) R.string.onboard_apps_title else R.string.apps_title),
+        lead = stringResource(if (onDone != null) R.string.apps_onboard_lead else R.string.apps_lead),
+        query = query,
+        onQuery = { query = it },
+        rows = rows,
+        onToggle = { row, next ->
+            scope.launch { toggleApp(app, InstalledApp(row.packageName, row.label), next, row.role) }
+        },
+        onRole = { row ->
+            scope.launch { cycleRole(app, InstalledApp(row.packageName, row.label), row.role, row.enabled) }
+        },
+        showBack = showBack,
+        onBack = onBack,
+        doneLabel = if (onDone != null) stringResource(R.string.onboard_apps_next) else null,
+        onDone = onDone,
+    )
+}
+
+private fun messagingRank(role: String?, packageName: String): Int = when {
+    packageName == "com.google.android.apps.messaging" -> 2
+    role == "MESSAGING" || role == "RCS" -> 1
+    else -> 0
+}
+
+private suspend fun seedMessaging(app: NotiBridgeApp, context: Context) {
+    val settings = app.container.settings
+    if (settings.current().messagingSeeded) return
+    val pm = context.packageManager
+    val sms = runCatching { Telephony.Sms.getDefaultSmsPackage(context) }.getOrNull()
+    val candidates = listOfNotNull(sms, "com.google.android.apps.messaging", "com.samsung.android.messaging").distinct()
+    for (pkg in candidates) {
+        val info = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() ?: continue
+        if (app.container.db.dao().app(pkg) != null) continue
+        val label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(pkg)
+        val role = if (pkg == "com.google.android.apps.messaging" && pkg != sms) "RCS" else "MESSAGING"
+        toggleApp(app, InstalledApp(pkg, label), enabled = true, role = role)
+    }
+    settings.setMessagingSeeded()
+}
+
+private fun loadInstalled(context: Context): List<InstalledApp> = try {
+    val pm = context.packageManager
+    pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
+        .mapNotNull { info ->
+            if (pm.getLaunchIntentForPackage(info.packageName) == null) return@mapNotNull null
+            InstalledApp(info.packageName, pm.getApplicationLabel(info).toString())
+        }
+} catch (_: Exception) {
+    emptyList()
+}
+
+private suspend fun toggleApp(app: NotiBridgeApp, item: InstalledApp, enabled: Boolean, role: String) {
+    val dao = app.container.db.dao()
+    val existing = dao.app(item.packageName)
+    dao.upsertApp(
+        AppSelectionEntity(
+            packageName = item.packageName,
+            label = item.label,
+            enabled = enabled,
+            role = existing?.role ?: role,
+            addedAt = existing?.addedAt ?: System.currentTimeMillis(),
+        ),
+    )
+    val rules = dao.rules()
+    val mine = rules.filter { packagesOf(it).contains(item.packageName) }
+    if (enabled && mine.isEmpty()) {
+        val dest = dao.destinations().firstOrNull()?.id.orEmpty()
+        val id = Ulid.generate()
+        val rule = Rule(
+            id = id,
+            name = app.getString(R.string.rules_whole_app, item.label),
+            scopeKind = ScopeKind.APP,
+            scopePackages = listOf(item.packageName),
+            destinationId = dest,
+            otpPolicy = OtpPolicy.MASK,
+            stopOnMatch = true,
+        )
+        dao.upsertRule(rule.toEntity())
+    } else {
+        mine.filter { packagesOf(it).all { pkg -> pkg == item.packageName } }.forEach { rule ->
+            dao.upsertRule(rule.copy(enabled = enabled))
+        }
+    }
+}
+
+private suspend fun cycleRole(app: NotiBridgeApp, item: InstalledApp, role: String, enabled: Boolean) {
+    val next = when (role) {
+        "APP" -> "MESSAGING"
+        "MESSAGING" -> "RCS"
+        else -> "APP"
+    }
+    val dao = app.container.db.dao()
+    val existing = dao.app(item.packageName)
+    dao.upsertApp(
+        AppSelectionEntity(
+            packageName = item.packageName,
+            label = item.label,
+            enabled = existing?.enabled ?: enabled,
+            role = next,
+            addedAt = existing?.addedAt ?: System.currentTimeMillis(),
+        ),
+    )
+}
+
+@Composable
+fun RulesScreen(onBack: () -> Unit, onEdit: (String?) -> Unit) {
+    val colors = LocalNbColors.current
+    val app = LocalContext.current.applicationContext as NotiBridgeApp
+    val rules by app.container.db.dao().observeRules().collectAsState(emptyList())
+    Column(Modifier.fillMaxSize().background(colors.paper).padding(horizontal = 24.dp)) {
+        BackLink(onBack)
+        Text(stringResource(R.string.rules_title), style = MaterialTheme.typography.titleLarge, color = colors.ink)
+        Spacer(Modifier.height(8.dp))
+        Text(stringResource(R.string.rules_lead), style = MaterialTheme.typography.bodyLarge, color = colors.ink2)
+        Spacer(Modifier.height(16.dp))
+        if (rules.isEmpty()) {
+            Text(stringResource(R.string.rules_empty), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(24.dp))
+            LineFlower()
+        }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            rules.sortedByDescending { it.priority }.forEach { rule ->
+                Text(
+                    rule.name,
+                    color = if (rule.enabled) colors.ink else colors.ink3,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onEdit(rule.id) }
+                        .padding(vertical = 14.dp),
+                )
+            }
+        }
+        NbButton(stringResource(R.string.rules_add)) { onEdit(null) }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+fun RuleEditScreen(id: String?, onBack: () -> Unit) {
+    val colors = LocalNbColors.current
+    val context = LocalContext.current
+    val app = context.applicationContext as NotiBridgeApp
+    val scope = rememberCoroutineScope()
+    val destinations by app.container.db.dao().observeDestinations().collectAsState(emptyList())
+    var loaded by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    var enabled by remember { mutableStateOf(true) }
+    var priority by remember { mutableStateOf("0") }
+    var messaging by remember { mutableStateOf(false) }
+    var packages by remember { mutableStateOf("") }
+    var otp by remember { mutableStateOf(OtpPolicy.MASK) }
+    var includeBody by remember { mutableStateOf(true) }
+    var stop by remember { mutableStateOf(false) }
+    var cooldown by remember { mutableStateOf("0") }
+    var batch by remember { mutableStateOf("0") }
+    var destinationId by remember { mutableStateOf("") }
+    var groups by remember { mutableStateOf(listOf(listOf(Condition(Field.BODY, Op.CONTAINS, "")))) }
+    var testNote by remember { mutableStateOf("") }
+    if (!loaded) {
+        loaded = true
+        if (id != null) {
+            scope.launch {
+                val entity = app.container.db.dao().rule(id) ?: return@launch
+                val rule = entity.toCoreOrNull(CoreJson) ?: return@launch
+                name = rule.name
+                enabled = rule.enabled
+                priority = rule.priority.toString()
+                messaging = rule.scopeKind == ScopeKind.MESSAGING
+                packages = rule.scopePackages.joinToString(" ")
+                otp = rule.otpPolicy
+                includeBody = rule.includeBody
+                stop = rule.stopOnMatch
+                cooldown = rule.cooldownSec.toString()
+                batch = rule.batchWindowSec.toString()
+                destinationId = rule.destinationId
+                groups = rule.match.any.map { it.all }.ifEmpty { listOf(emptyList()) }
+            }
+        }
+    }
+    Column(
+        Modifier.fillMaxSize().background(colors.paper).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+    ) {
+        BackLink(onBack)
+        Text(stringResource(R.string.rules_title), style = MaterialTheme.typography.titleLarge, color = colors.ink)
+        Spacer(Modifier.height(8.dp))
+        HelpLine(stringResource(R.string.rules_lead))
+        Spacer(Modifier.height(16.dp))
+        NbField(name, { name = it }, stringResource(R.string.rules_name))
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.rules_enabled), modifier = Modifier.weight(1f), color = colors.ink)
+            NbSwitch(enabled) { enabled = it }
+        }
+        NbField(priority, { priority = it }, stringResource(R.string.rules_priority))
+        Spacer(Modifier.height(8.dp))
+        TextLink(if (messaging) stringResource(R.string.rules_scope_msg) else stringResource(R.string.rules_scope_app)) {
+            messaging = !messaging
+        }
+        NbField(packages, { packages = it }, stringResource(R.string.rules_packages))
+        Spacer(Modifier.height(8.dp))
+        TextLink(otpLabel(otp)) {
+            otp = when (otp) {
+                OtpPolicy.MASK -> OtpPolicy.PASS
+                OtpPolicy.PASS -> OtpPolicy.DROP
+                OtpPolicy.DROP -> OtpPolicy.MASK
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.rules_include), modifier = Modifier.weight(1f), color = colors.ink)
+            NbSwitch(includeBody) { includeBody = it }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.rules_stop), modifier = Modifier.weight(1f), color = colors.ink)
+            NbSwitch(stop) { stop = it }
+        }
+        NbField(cooldown, { cooldown = it }, stringResource(R.string.rules_cooldown))
+        Spacer(Modifier.height(8.dp))
+        NbField(batch, { batch = it }, stringResource(R.string.rules_batch))
+        Spacer(Modifier.height(8.dp))
+        val destName = destinations.firstOrNull { it.id == destinationId }?.name
+            ?: stringResource(R.string.rules_no_dest)
+        TextLink("$destName") {
+            val ids = destinations.map { it.id }
+            val index = ids.indexOf(destinationId)
+            destinationId = if (ids.isEmpty()) "" else ids[(index + 1) % ids.size]
+        }
+        Spacer(Modifier.height(12.dp))
+        groups.forEachIndexed { groupIndex, conditions ->
+            if (groupIndex > 0) {
+                Text(stringResource(R.string.rules_or), color = colors.ink3, style = MaterialTheme.typography.labelMedium)
+            }
+            conditions.forEachIndexed { index, condition ->
+                if (index > 0) {
+                    Text(stringResource(R.string.rules_and), color = colors.ink3, style = MaterialTheme.typography.labelMedium)
+                }
+                Text(
+                    "${fieldLabel(condition.field)} · ${opLabel(condition.op)}",
+                    color = colors.ink,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.clickable {
+                        groups = groups.mapIndexed { gi, list ->
+                            if (gi != groupIndex) list else list.mapIndexed { ci, item ->
+                                if (ci != index) item else item.copy(op = item.op.next())
+                            }
+                        }
+                    },
+                )
+                Text(
+                    stringResource(R.string.rules_cycle),
+                    color = colors.ink3,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.clickable {
+                        groups = groups.mapIndexed { gi, list ->
+                            if (gi != groupIndex) list else list.mapIndexed { ci, item ->
+                                if (ci != index) item else item.copy(field = item.field.next())
+                            }
+                        }
+                    },
+                )
+                NbField(condition.value, { value ->
+                    groups = groups.mapIndexed { gi, list ->
+                        if (gi != groupIndex) list else list.mapIndexed { ci, item ->
+                            if (ci != index) item else item.copy(value = value)
+                        }
+                    }
+                }, stringResource(R.string.rules_value))
+            }
+            TextLink(stringResource(R.string.rules_add_and)) {
+                groups = groups.mapIndexed { gi, list ->
+                    if (gi != groupIndex) list else list + Condition(Field.BODY, Op.CONTAINS, "")
+                }
+            }
+        }
+        TextLink(stringResource(R.string.rules_add_or)) {
+            groups = groups + listOf(listOf(Condition(Field.BODY, Op.CONTAINS, "")))
+        }
+        if (testNote.isNotBlank()) {
+            Text(testNote, color = colors.ink, style = MaterialTheme.typography.bodyLarge)
+        }
+        val failText = stringResource(R.string.rules_test_fail)
+        val okText = stringResource(R.string.rules_test_ok)
+        TextLink(stringResource(R.string.rules_test)) {
+            val draft = draftRule(id, name, enabled, priority, messaging, packages, otp, includeBody, stop, cooldown, batch, destinationId, groups)
+            val hits = app.container.recent.snapshot().count { sample ->
+                val incoming = Incoming(
+                    packageName = sample.packageName,
+                    title = sample.title,
+                    sender = sample.sender,
+                    body = sample.body,
+                    category = sample.category,
+                    channelId = sample.channelId,
+                    isConversation = sample.isConversation,
+                    kind = sample.kind,
+                )
+                RuleEngine.evaluate(listOf(draft), incoming, System.currentTimeMillis()).isNotEmpty()
+            }
+            testNote = if (hits == 0) failText else okText.format(hits)
+        }
+        Spacer(Modifier.height(12.dp))
+        NbButton(stringResource(R.string.rules_save)) {
+            scope.launch {
+                val draft = draftRule(id, name, enabled, priority, messaging, packages, otp, includeBody, stop, cooldown, batch, destinationId, groups)
+                app.container.db.dao().upsertRule(draft.toEntity())
+                onBack()
+            }
+        }
+        if (id != null) {
+            Spacer(Modifier.height(8.dp))
+            TextLink(stringResource(R.string.rules_delete)) {
+                scope.launch {
+                    app.container.db.dao().deleteRule(id)
+                    onBack()
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun otpLabel(policy: OtpPolicy): String = when (policy) {
+    OtpPolicy.PASS -> stringResource(R.string.rules_otp_pass)
+    OtpPolicy.DROP -> stringResource(R.string.rules_otp_drop)
+    OtpPolicy.MASK -> stringResource(R.string.rules_otp_mask)
+}
+
+private fun Op.next(): Op = Op.entries[(ordinal + 1) % Op.entries.size]
+
+private fun Field.next(): Field = Field.entries[(ordinal + 1) % Field.entries.size]
+
+@Composable
+private fun fieldLabel(field: Field): String = when (field) {
+    Field.BODY -> stringResource(R.string.field_body)
+    Field.TITLE -> stringResource(R.string.field_title)
+    Field.SENDER -> stringResource(R.string.field_sender)
+    Field.PACKAGE -> stringResource(R.string.field_package)
+    Field.CATEGORY -> stringResource(R.string.field_category)
+    Field.CHANNEL_ID -> stringResource(R.string.field_channel)
+    Field.IS_CONVERSATION -> stringResource(R.string.field_conversation)
+}
+
+@Composable
+private fun opLabel(op: Op): String = when (op) {
+    Op.CONTAINS -> stringResource(R.string.op_contains)
+    Op.NOT_CONTAINS -> stringResource(R.string.op_not_contains)
+    Op.EQ -> stringResource(R.string.op_eq)
+    Op.NEQ -> stringResource(R.string.op_neq)
+    Op.STARTS -> stringResource(R.string.op_starts)
+    Op.ENDS -> stringResource(R.string.op_ends)
+    Op.REGEX -> stringResource(R.string.op_regex)
+    Op.NOT_REGEX -> stringResource(R.string.op_not_regex)
+}
+
+private fun draftRule(
+    id: String?,
+    name: String,
+    enabled: Boolean,
+    priority: String,
+    messaging: Boolean,
+    packages: String,
+    otp: OtpPolicy,
+    includeBody: Boolean,
+    stop: Boolean,
+    cooldown: String,
+    batch: String,
+    destinationId: String,
+    groups: List<List<Condition>>,
+): Rule {
+    val cleaned = groups.map { group ->
+        MatchGroup(group.filter { it.value.isNotBlank() })
+    }.filter { it.all.isNotEmpty() }
+    return Rule(
+        id = id ?: Ulid.generate(),
+        name = name.ifBlank { "Rule" },
+        enabled = enabled,
+        priority = priority.toIntOrNull() ?: 0,
+        scopeKind = if (messaging) ScopeKind.MESSAGING else ScopeKind.APP,
+        scopePackages = packages.split(" ", ",", "\n").map { it.trim() }.filter { it.isNotEmpty() },
+        match = MatchExpr(cleaned),
+        otpPolicy = otp,
+        includeBody = includeBody,
+        stopOnMatch = stop,
+        cooldownSec = cooldown.toIntOrNull() ?: 0,
+        batchWindowSec = batch.toIntOrNull() ?: 0,
+        destinationId = destinationId,
+    )
+}
+
+private fun Rule.toEntity(): RuleEntity = RuleEntity(
+    id = id,
+    name = name,
+    enabled = enabled,
+    priority = priority,
+    scopeKind = if (scopeKind == ScopeKind.MESSAGING) "messaging" else "app",
+    scopePackages = CoreJson.encodeToString(ListSerializer(String.serializer()), scopePackages),
+    matchJson = CoreJson.encodeToString(MatchExpr.serializer(), match),
+    otpPolicy = when (otpPolicy) {
+        OtpPolicy.PASS -> "pass"
+        OtpPolicy.DROP -> "drop"
+        OtpPolicy.MASK -> "mask"
+    },
+    maskJson = "[]",
+    includeBody = includeBody,
+    cooldownSec = cooldownSec,
+    batchWindowSec = batchWindowSec,
+    destinationId = destinationId,
+    stopOnMatch = stopOnMatch,
+)
+
+private fun packagesOf(rule: RuleEntity): List<String> = try {
+    CoreJson.decodeFromString(ListSerializer(String.serializer()), rule.scopePackages)
+} catch (_: Exception) {
+    emptyList()
+}
+
+private data class HeaderDraft(
+    val id: String,
+    val name: String,
+    val value: String,
+    val secret: Boolean,
+    val keepCipher: ByteArray?,
+)
+
+@Composable
+fun DestinationsScreen(onBack: () -> Unit, onEdit: (String?) -> Unit) {
+    val colors = LocalNbColors.current
+    val app = LocalContext.current.applicationContext as NotiBridgeApp
+    val rows by app.container.db.dao().observeDestinations().collectAsState(emptyList())
+    Column(Modifier.fillMaxSize().background(colors.paper).padding(horizontal = 24.dp)) {
+        BackLink(onBack)
+        Text(stringResource(R.string.dest_title), style = MaterialTheme.typography.titleLarge, color = colors.ink)
+        Spacer(Modifier.height(8.dp))
+        Text(stringResource(R.string.dest_lead), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
+        Spacer(Modifier.height(16.dp))
+        if (rows.isEmpty()) {
+            Text(stringResource(R.string.dest_empty), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(24.dp))
+            LineFlower()
+        }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            rows.forEach { row ->
+                Column(
+                    Modifier.fillMaxWidth().clickable { onEdit(row.id) }.padding(vertical = 14.dp),
+                ) {
+                    Text(row.name, color = colors.ink, style = MaterialTheme.typography.bodyLarge)
+                    val host = runCatching { Uri.parse(row.url).host }.getOrNull().orEmpty()
+                    Text(
+                        if (row.pausedReason != null) stringResource(R.string.dest_paused) else host,
+                        color = if (row.pausedReason != null) colors.danger else colors.ink3,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+        }
+        NbButton(stringResource(R.string.dest_add)) { onEdit(null) }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+fun DestinationEditScreen(id: String?, onBack: () -> Unit) {
+    WebhookEditor(
+        id = id,
+        primaryLabel = stringResource(R.string.dest_save),
+        onPrimaryDone = {},
+        showBack = true,
+        onBack = onBack,
+        stepLabel = null,
+        intro = stringResource(R.string.dest_lead),
+    )
+}
+
+@Composable
+fun WebhookEditor(
+    id: String?,
+    primaryLabel: String,
+    onPrimaryDone: () -> Unit,
+    showBack: Boolean,
+    onBack: () -> Unit,
+    stepLabel: String?,
+    intro: String,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val app = context.applicationContext as NotiBridgeApp
+    val scope = rememberCoroutineScope()
+    var loaded by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    var method by remember { mutableStateOf("POST") }
+    var enabled by remember { mutableStateOf(true) }
+    var mode by remember { mutableStateOf("bearer") }
+    var headerName by remember { mutableStateOf("X-Api-Key") }
+    var grokKey by remember { mutableStateOf("") }
+    var hmacOn by remember { mutableStateOf(false) }
+    var hmacSecret by remember { mutableStateOf("") }
+    var hmacStored by remember { mutableStateOf(false) }
+    var cooldown by remember { mutableStateOf("0") }
+    var cap by remember { mutableStateOf("60") }
+    var timeout by remember { mutableStateOf("15000") }
+    var template by remember { mutableStateOf("") }
+    var headers by remember { mutableStateOf(listOf<HeaderDraft>()) }
+    var note by remember { mutableStateOf("") }
+    var paused by remember { mutableStateOf<String?>(null) }
+    var showMore by remember { mutableStateOf(false) }
+    var savedId by remember { mutableStateOf(id) }
+    if (!loaded) {
+        loaded = true
+        if (id != null) {
+            scope.launch {
+                val row = app.container.db.dao().destination(id) ?: return@launch
+                name = row.name
+                url = row.url
+                method = row.method
+                enabled = row.enabled
+                mode = modeOf(row.preset)
+                headerName = headerNameOf(row.preset)
+                hmacOn = row.hmacEnabled
+                hmacStored = row.hmacSecretCipher != null
+                cooldown = row.cooldownSec.toString()
+                cap = row.hourlyCap.toString()
+                timeout = row.timeoutMs.toString()
+                template = row.template.orEmpty()
+                paused = row.pausedReason
+                showMore = row.hmacEnabled || !row.template.isNullOrBlank() || row.method != "POST"
+                headers = app.container.db.dao().headers(id).map { header ->
+                    HeaderDraft(
+                        id = header.id,
+                        name = header.name,
+                        value = if (header.isSecret) "" else runCatching { app.container.secrets.decryptText(header.valueCipher) }.getOrDefault(""),
+                        secret = header.isSecret,
+                        keepCipher = if (header.isSecret) header.valueCipher else null,
+                    )
+                }
+            }
+        }
+    }
+    val badJson = stringResource(R.string.dest_bad_json)
+    val needUrl = stringResource(R.string.dest_need_url)
+    val savedText = stringResource(R.string.dest_saved)
+    val testBody = stringResource(R.string.test_body)
+    val testTitle = stringResource(R.string.test_title)
+    val colors = LocalNbColors.current
+    suspend fun persist(): String = saveDestination(
+        app, savedId, name, url, method, enabled, mode, headerName, grokKey,
+        hmacOn, hmacSecret, hmacStored, cooldown, cap, timeout, template, headers, paused,
+    )
+    WebhookForm(
+        title = stringResource(R.string.dest_title),
+        body = intro,
+        step = stepLabel,
+        url = url,
+        onUrl = { url = it },
+        key = grokKey,
+        onKey = { grokKey = it },
+        keyStored = headers.any { draft ->
+            draft.keepCipher != null && when (mode) {
+                "header" -> draft.name.equals(headerName, true)
+                else -> draft.name.equals("Authorization", true)
+            }
+        },
+        mode = mode,
+        onMode = {
+            mode = it
+            if (it == "manual") showMore = true
+        },
+        headerName = headerName,
+        onHeaderName = { headerName = it },
+        note = note,
+        advancedOpen = showMore,
+        onToggleAdvanced = { showMore = !showMore },
+        onTest = {
+            val clean = WebhookRequests.normalizeUrl(url)
+            if (!clean.startsWith("https://")) {
+                note = needUrl
+                view.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                return@WebhookForm
+            }
+            url = clean
+            scope.launch {
+                savedId = persist()
+                val current = savedId ?: return@launch
+                val result = testDestination(app, current, testTitle, testBody)
+                note = result
+                if (result.startsWith("Success")) {
+                    app.container.settings.setConnectionTested(true)
+                } else {
+                    view.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                }
+            }
+        },
+        primary = primaryLabel,
+        onPrimary = {
+            if (template.isNotBlank() && TemplateRenderer.looksLikeJson(template) && !TemplateRenderer.jsonWellFormed(stripTokens(template))) {
+                note = badJson
+                return@WebhookForm
+            }
+            val clean = WebhookRequests.normalizeUrl(url)
+            if (!clean.startsWith("https://")) {
+                note = needUrl
+                return@WebhookForm
+            }
+            url = clean
+            scope.launch {
+                savedId = persist()
+                note = savedText
+                onPrimaryDone()
+            }
+        },
+        showBack = showBack,
+        onBack = onBack,
+        advanced = {
+            if (paused != null) {
+                Text(stringResource(R.string.dest_paused), color = colors.danger, style = MaterialTheme.typography.bodyLarge)
+                TextLink(stringResource(R.string.dest_enabled)) {
+                    scope.launch {
+                        val target = savedId ?: return@launch
+                        app.container.db.dao().setPaused(target, null)
+                        app.container.db.dao().resumeQueue(target, System.currentTimeMillis())
+                        paused = null
+                    }
+                }
+            }
+            headers.forEachIndexed { index, header ->
+                val hidden = when (mode) {
+                    "bearer" -> header.name.equals("Authorization", true)
+                    "header" -> header.name.equals(headerName, true)
+                    else -> false
+                }
+                if (hidden) return@forEachIndexed
+                Spacer(Modifier.height(8.dp))
+                NbField(
+                    header.name,
+                    { value -> headers = headers.replace(index) { it.copy(name = value) } },
+                    stringResource(R.string.dest_header_name),
+                )
+                Spacer(Modifier.height(4.dp))
+                NbField(
+                    header.value,
+                    { value -> headers = headers.replace(index) { it.copy(value = value, keepCipher = null) } },
+                    if (header.secret && header.keepCipher != null && header.value.isBlank()) {
+                        stringResource(R.string.dest_key_set)
+                    } else {
+                        stringResource(R.string.dest_header_value)
+                    },
+                    secret = header.secret,
+                )
+            }
+            TextLink(stringResource(R.string.dest_add_header)) {
+                headers = headers + HeaderDraft(Ulid.generate(), "", "", secret = true, keepCipher = null)
+            }
+            Spacer(Modifier.height(8.dp))
+            TextLink(stringResource(R.string.dest_method) + " " + method) {
+                method = when (method) {
+                    "POST" -> "PUT"
+                    "PUT" -> "PATCH"
+                    else -> "POST"
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.dest_hmac), color = colors.ink, style = MaterialTheme.typography.bodyLarge)
+                    Text(stringResource(R.string.dest_hmac_help), color = colors.ink3, style = MaterialTheme.typography.labelSmall)
+                }
+                NbSwitch(hmacOn) { hmacOn = it }
+            }
+            if (hmacOn) {
+                NbField(hmacSecret, { hmacSecret = it }, stringResource(R.string.dest_hmac_secret), secret = true)
+            }
+            Spacer(Modifier.height(8.dp))
+            NbField(template, { template = it }, stringResource(R.string.dest_template))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.dest_enabled), modifier = Modifier.weight(1f), color = colors.ink)
+                NbSwitch(enabled) { enabled = it }
+            }
+        },
+    )
+}
+
+private fun modeOf(preset: String): String = when {
+    preset == "manual" || preset == "none" -> "manual"
+    preset == "header" || preset.startsWith("header:") -> "header"
+    else -> "bearer"
+}
+
+private fun headerNameOf(preset: String): String =
+    if (preset.startsWith("header:")) preset.removePrefix("header:").ifBlank { "X-Api-Key" } else "X-Api-Key"
+
+private fun stripTokens(template: String): String =
+    template.replace(Regex("\\{\\{\\s*[a-zA-Z0-9_.]+\\s*}}"), "0")
+
+private fun <T> List<T>.replace(index: Int, block: (T) -> T): List<T> =
+    mapIndexed { i, item -> if (i == index) block(item) else item }
+
+private suspend fun saveDestination(
+    app: NotiBridgeApp,
+    id: String?,
+    name: String,
+    url: String,
+    method: String,
+    enabled: Boolean,
+    mode: String,
+    headerName: String,
+    grokKey: String,
+    hmacOn: Boolean,
+    hmacSecret: String,
+    hmacStored: Boolean,
+    cooldown: String,
+    cap: String,
+    timeout: String,
+    template: String,
+    headers: List<HeaderDraft>,
+    paused: String?,
+): String {
+    val dao = app.container.db.dao()
+    val destId = id ?: Ulid.generate()
+    val existing = if (id != null) dao.destination(id) else null
+    val cleanUrl = WebhookRequests.normalizeUrl(url)
+    val key = WebhookRequests.normalizeKey(grokKey)
+    val secretCipher = when {
+        hmacSecret.isNotBlank() -> app.container.secrets.encryptText(hmacSecret)
+        hmacOn && hmacStored -> existing?.hmacSecretCipher
+        else -> null
+    }
+    val preset = when (mode) {
+        "manual" -> "manual"
+        "header" -> "header:${headerName.trim().ifBlank { "X-Api-Key" }}"
+        else -> "bearer"
+    }
+    dao.upsertDestination(
+        DestinationEntity(
+            id = destId,
+            name = name.ifBlank { cleanUrl },
+            url = cleanUrl,
+            method = method,
+            enabled = enabled,
+            preset = preset,
+            timeoutMs = timeout.toIntOrNull()?.coerceIn(1000, 60_000) ?: 15_000,
+            hmacEnabled = hmacOn && secretCipher != null,
+            hmacSecretCipher = secretCipher,
+            pausedReason = paused,
+            cooldownSec = cooldown.toIntOrNull()?.coerceAtLeast(0) ?: 0,
+            hourlyCap = cap.toIntOrNull()?.coerceAtLeast(1) ?: 60,
+            template = template.ifBlank { null },
+        ),
+    )
+    dao.deleteHeaders(destId)
+    val autoName = when (mode) {
+        "bearer" -> "Authorization"
+        "header" -> headerName.trim().ifBlank { "X-Api-Key" }
+        else -> ""
+    }
+    val rest = headers.filter { draft ->
+        draft.name.isNotBlank() && !draft.name.equals(autoName, true)
+    }
+    val auto = when (mode) {
+        "manual" -> null
+        else -> {
+            val previous = headers.firstOrNull { it.name.equals(autoName, true) }
+            when {
+                key.isNotBlank() && mode == "bearer" ->
+                    HeaderDraft(Ulid.generate(), "Authorization", "Bearer $key", true, null)
+                key.isNotBlank() ->
+                    HeaderDraft(Ulid.generate(), autoName, key, true, null)
+                previous != null && (previous.value.isNotBlank() || previous.keepCipher != null) -> previous
+                else -> null
+            }
+        }
+    }
+    (listOfNotNull(auto) + rest).forEach { header ->
+        val cipher = when {
+            header.value.isNotBlank() -> app.container.secrets.encryptText(header.value)
+            header.keepCipher != null -> header.keepCipher
+            else -> app.container.secrets.encryptText("")
+        }
+        dao.upsertHeader(
+            HeaderEntity(
+                id = header.id.ifBlank { Ulid.generate() },
+                destinationId = destId,
+                name = header.name.trim(),
+                valueCipher = cipher,
+                isSecret = header.secret,
+            ),
+        )
+    }
+    return destId
+}
+
+private suspend fun testDestination(app: NotiBridgeApp, id: String, title: String, bodyText: String): String {
+    val dao = app.container.db.dao()
+    val destination = dao.destination(id) ?: return WebhookRequests.describe(null, "config", null)
+    val clean = WebhookRequests.normalizeUrl(destination.url)
+    if (!clean.startsWith("https://")) return WebhookRequests.describe(400, "config", null)
+    val now = System.currentTimeMillis()
+    val bytes = PayloadBuilder.build(
+        PayloadInput(
+            eventId = Ulid.generate(now),
+            kind = EventKind.APP,
+            packageName = app.packageName,
+            appLabel = app.getString(R.string.app_name),
+            category = "",
+            conversationKey = "test",
+            sender = title,
+            title = title,
+            body = bodyText,
+            bodyTruncated = false,
+            postedAtMs = now,
+            capturedAtMs = now,
+            sentAtMs = now,
+            attempt = 1,
+            otpDetected = false,
+            masked = false,
+            contentHiddenByOs = false,
+            ruleId = "test",
+            ruleName = title,
+            deviceName = app.container.settings.current().deviceName,
+            appVersion = BuildConfig.VERSION_NAME,
+            androidSdk = Build.VERSION.SDK_INT,
+        ),
+    )
+    val stored = LinkedHashMap<String, String>()
+    dao.headers(id).forEach { header ->
+        val value = runCatching { app.container.secrets.decryptText(header.valueCipher) }.getOrNull() ?: return@forEach
+        if (value.isNotBlank()) stored[header.name] = value
+    }
+    val timestamp = now / 1000
+    var signature: String? = null
+    if (destination.hmacEnabled) {
+        val secret = destination.hmacSecretCipher?.let { runCatching { app.container.secrets.decryptText(it) }.getOrNull() }.orEmpty()
+        if (secret.isNotBlank()) signature = Signer.sign(secret, timestamp, bytes)
+    }
+    val headers = WebhookRequests.jsonHeaders(
+        key = null,
+        stored = stored,
+        timestampSec = timestamp,
+        signature = signature,
+        userAgent = "NotiBridge/${BuildConfig.VERSION_NAME}",
+    )
+    val wire = withContext(Dispatchers.IO) {
+        app.container.webhook.send(clean, destination.method, bytes, headers, destination.timeoutMs)
+    }
+    return WebhookRequests.describe(wire.attempt.httpCode, wire.errorClass, wire.snippet)
+}
+
+@Composable
+fun SettingsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit) {
+    val colors = LocalNbColors.current
+    val context = LocalContext.current
+    val app = context.applicationContext as NotiBridgeApp
+    val scope = rememberCoroutineScope()
+    val settings by app.container.settings.flow.collectAsState(app.container.settings.current())
+    var note by remember { mutableStateOf("") }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            scope.launch {
+                exportConfig(context, app, uri)
+                note = context.getString(R.string.settings_export_note)
+            }
+        }
+    }
+    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch { importConfig(context, app, uri) }
+    }
+    Column(
+        Modifier.fillMaxSize().background(colors.paper).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+    ) {
+        BackLink(onBack)
+        Text(stringResource(R.string.settings_title), style = MaterialTheme.typography.titleLarge, color = colors.ink)
+        Spacer(Modifier.height(8.dp))
+        SettingRow(stringResource(R.string.settings_theme_row), themeLabel(settings.theme)) {
+            val next = when (settings.theme) {
+                BridgeSettings.THEME_DARK -> BridgeSettings.THEME_LIGHT
+                BridgeSettings.THEME_LIGHT -> BridgeSettings.THEME_SYSTEM
+                else -> BridgeSettings.THEME_DARK
+            }
+            scope.launch { app.container.settings.setTheme(next) }
+        }
+        SettingRow(stringResource(R.string.settings_retention_row), stringResource(R.string.settings_days, settings.bodyRetentionDays)) {
+            val next = when (settings.bodyRetentionDays) {
+                1 -> 7
+                7 -> 30
+                else -> 1
+            }
+            scope.launch { app.container.settings.setBodyRetentionDays(next) }
+        }
+        SettingRow(stringResource(R.string.settings_retry_row), stringResource(R.string.settings_retry_value, settings.maxAttempts)) {
+            val next = if (settings.maxAttempts >= 9) 3 else settings.maxAttempts + 1
+            scope.launch { app.container.settings.setMaxAttempts(next) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
+            Text(stringResource(R.string.settings_exclude), modifier = Modifier.weight(1f), color = colors.ink, style = MaterialTheme.typography.bodyLarge)
+            NbSwitch(settings.excludeBody) { scope.launch { app.container.settings.setExcludeBody(it) } }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.settings_quiet), color = colors.ink, style = MaterialTheme.typography.bodyLarge)
+                Text(stringResource(R.string.settings_quiet_help), color = colors.ink3, style = MaterialTheme.typography.labelSmall)
+            }
+            NbSwitch(settings.quietEnabled) {
+                scope.launch {
+                    app.container.settings.setQuiet(it, settings.quietStartMinute, settings.quietEndMinute)
+                }
+            }
+        }
+        SettingRow(stringResource(R.string.settings_export), stringResource(R.string.settings_export_note)) { export.launch("notibridge.json") }
+        SettingRow(stringResource(R.string.settings_import), stringResource(R.string.settings_export_note)) {
+            import.launch(arrayOf("application/json", "*/*"))
+        }
+        if (note.isNotBlank()) Text(note, color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
+        TextLink(stringResource(R.string.settings_diag)) { onOpen(Screen.Diagnostics) }
+        TextLink(stringResource(R.string.settings_about)) { onOpen(Screen.License) }
+        Text(stringResource(R.string.settings_version, BuildConfig.VERSION_NAME), color = colors.ink3, style = MaterialTheme.typography.labelSmall)
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun themeLabel(theme: String): String = when (theme) {
+    BridgeSettings.THEME_LIGHT -> stringResource(R.string.settings_theme_light)
+    BridgeSettings.THEME_SYSTEM -> stringResource(R.string.settings_theme_system)
+    else -> stringResource(R.string.settings_theme_dark)
+}
+
+@Composable
+fun DiagnosticsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit = {}) {
+    val colors = LocalNbColors.current
+    val context = LocalContext.current
+    val app = context.applicationContext as NotiBridgeApp
+    val settings by app.container.settings.flow.collectAsState(app.container.settings.current())
+    val pending by app.container.db.dao().observePending().collectAsState(0)
+    var oldest by remember { mutableStateOf<Long?>(null) }
+    var lastEvent by remember { mutableStateOf<Long?>(null) }
+    var copied by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(pending) {
+        oldest = app.container.db.dao().oldestQueuedAt()
+        lastEvent = app.container.db.dao().latestEventAt()
+    }
+    val access = listenerEnabled(context)
+    val battery = batteryFree(context)
+    val online = remember { online(context) }
+    Column(
+        Modifier.fillMaxSize().background(colors.paper).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+    ) {
+        BackLink(onBack)
+        Text(stringResource(R.string.diag_title), style = MaterialTheme.typography.titleLarge, color = colors.ink)
+        Spacer(Modifier.height(20.dp))
+        DiagLine(stringResource(R.string.diag_access), if (access) stringResource(R.string.diag_ok) else stringResource(R.string.diag_access_bad), access) { openListenerSettings(context) }
+        DiagLine(stringResource(R.string.diag_listener), if (settings.listenerConnected) stringResource(R.string.diag_ok) else stringResource(R.string.diag_access_bad), settings.listenerConnected) { openListenerSettings(context) }
+        DiagLine(stringResource(R.string.diag_battery), if (battery) stringResource(R.string.diag_ok) else stringResource(R.string.diag_battery_bad), battery) { openBattery(context) }
+        DiagLine(stringResource(R.string.diag_network), if (online) stringResource(R.string.diag_online) else stringResource(R.string.diag_offline), online) {
+            runCatching {
+                context.startActivity(Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+        val queueText = oldest?.let { stringResource(R.string.diag_queue_age, relativeTime(it)) } ?: stringResource(R.string.diag_queue_empty)
+        DiagLine(stringResource(R.string.diag_queue), "$pending  $queueText", pending < 100) { onOpen(Screen.Activity) }
+        val lastText = lastEvent?.let { relativeTime(it) } ?: stringResource(R.string.diag_none)
+        DiagLine(stringResource(R.string.diag_last), lastText, true) { onOpen(Screen.Activity) }
+        Spacer(Modifier.height(16.dp))
+        Text(stringResource(R.string.diag_types), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
+        Spacer(Modifier.height(12.dp))
+        Text(stringResource(R.string.diag_force_stop), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
+        Spacer(Modifier.height(20.dp))
+        NbButton(stringResource(R.string.diag_copy)) {
+            val text = buildString {
+                appendLine("access=$access")
+                appendLine("listener=${settings.listenerConnected}")
+                appendLine("battery=$battery")
+                appendLine("network=$online")
+                appendLine("queue=$pending")
+                appendLine("sdk=${Build.VERSION.SDK_INT}")
+            }
+            val clipboard = context.getSystemService(ClipboardManager::class.java)
+            clipboard.setPrimaryClip(ClipData.newPlainText("notibridge", text))
+            copied = true
+        }
+        if (copied) {
+            Spacer(Modifier.height(8.dp))
+            Text(stringResource(R.string.diag_copied), color = colors.ink, style = MaterialTheme.typography.bodyLarge)
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun DiagLine(label: String, value: String, ok: Boolean, onClick: () -> Unit) {
+    val colors = LocalNbColors.current
+    Column(Modifier.clickable(onClick = onClick).padding(vertical = 8.dp)) {
+        Text(label, color = colors.ink3, style = MaterialTheme.typography.labelMedium)
+        Text(value, color = if (ok) colors.ink else colors.danger, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+@Composable
+fun LicenseScreen(onBack: () -> Unit) {
+    val colors = LocalNbColors.current
+    val context = LocalContext.current
+    val license = remember {
+        runCatching { context.assets.open("licenses/OFL-Pretendard.txt").bufferedReader().readText() }.getOrDefault("")
+    }
+    Column(
+        Modifier.fillMaxSize().background(colors.paper).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+    ) {
+        BackLink(onBack)
+        Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, color = colors.ink)
+        Spacer(Modifier.height(8.dp))
+        Text(stringResource(R.string.settings_version, BuildConfig.VERSION_NAME), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
+        Spacer(Modifier.height(8.dp))
+        Text(stringResource(R.string.settings_font), color = colors.ink, style = MaterialTheme.typography.bodyLarge)
+        Spacer(Modifier.height(16.dp))
+        Text(license, color = colors.ink2, style = MaterialTheme.typography.labelSmall)
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+private fun online(context: Context): Boolean {
+    val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
+    val network = manager.activeNetwork ?: return false
+    val caps = manager.getNetworkCapabilities(network) ?: return false
+    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+}
+
+@Serializable
+private data class ExportFile(
+    val version: Int = 1,
+    val destinations: List<ExportDest> = emptyList(),
+    val rules: List<Rule> = emptyList(),
+    val apps: List<ExportApp> = emptyList(),
+)
+
+@Serializable
+private data class ExportDest(
+    val id: String,
+    val name: String,
+    val url: String,
+    val method: String,
+    val enabled: Boolean,
+    val preset: String,
+    val timeoutMs: Int,
+    val cooldownSec: Int,
+    val hourlyCap: Int,
+    val template: String? = null,
+    val headerNames: List<String> = emptyList(),
+)
+
+@Serializable
+private data class ExportApp(
+    val packageName: String,
+    val label: String,
+    val enabled: Boolean,
+    val role: String,
+)
+
+private suspend fun exportConfig(context: Context, app: NotiBridgeApp, uri: Uri) {
+    val dao = app.container.db.dao()
+    val destinations = dao.destinations().map { row ->
+        ExportDest(
+            id = row.id,
+            name = row.name,
+            url = row.url,
+            method = row.method,
+            enabled = row.enabled,
+            preset = row.preset,
+            timeoutMs = row.timeoutMs,
+            cooldownSec = row.cooldownSec,
+            hourlyCap = row.hourlyCap,
+            template = row.template,
+            headerNames = dao.headers(row.id).map { it.name },
+        )
+    }
+    val rules = dao.rules().mapNotNull { it.toCoreOrNull(CoreJson) }
+    val apps = dao.observeApps().first().map { ExportApp(it.packageName, it.label, it.enabled, it.role) }
+    val file = ExportFile(destinations = destinations, rules = rules, apps = apps)
+    val json = CoreJson.encodeToString(ExportFile.serializer(), file)
+    context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
+}
+
+private suspend fun importConfig(context: Context, app: NotiBridgeApp, uri: Uri) {
+    val text = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: return
+    val file = runCatching { CoreJson.decodeFromString(ExportFile.serializer(), text) }.getOrNull() ?: return
+    val dao = app.container.db.dao()
+    file.destinations.forEach { row ->
+        dao.upsertDestination(
+            DestinationEntity(
+                id = row.id,
+                name = row.name,
+                url = row.url,
+                method = row.method,
+                enabled = row.enabled,
+                preset = row.preset,
+                timeoutMs = row.timeoutMs,
+                hmacEnabled = false,
+                hmacSecretCipher = null,
+                pausedReason = null,
+                cooldownSec = row.cooldownSec,
+                hourlyCap = row.hourlyCap,
+                template = row.template,
+            ),
+        )
+    }
+    file.rules.forEach { dao.upsertRule(it.toEntity()) }
+    file.apps.forEach { row ->
+        dao.upsertApp(
+            AppSelectionEntity(row.packageName, row.label, row.enabled, row.role, System.currentTimeMillis()),
+        )
+    }
+}
