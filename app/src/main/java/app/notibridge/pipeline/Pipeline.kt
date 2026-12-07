@@ -191,7 +191,7 @@ class Pipeline(
                 forceExcludeBody = settings.current().excludeBody,
             )
             var disabledDestHit = false
-            val actionable = evaluated.mapNotNull { item ->
+            val matchedActionable = evaluated.mapNotNull { item ->
                 if (item.dropped) return@mapNotNull null
                 val destId = item.rule.destinationId.ifBlank { defaultDestinationId }
                 if (destId.isBlank()) {
@@ -206,7 +206,8 @@ class Pipeline(
                     return@mapNotNull null
                 }
                 item to destId
-            }.distinctBy { (_, destId) -> destId }
+            }
+            val actionable = matchedActionable.distinctBy { (_, destId) -> destId }
             if (actionable.isEmpty()) {
                 val reason = when {
                     evaluated.any { it.dropped } -> "otp_drop"
@@ -249,10 +250,12 @@ class Pipeline(
                 truncated = primary.truncated,
                 filterReason = null,
             )
+            matchedActionable.forEach { (item, _) ->
+                lastMatch[item.rule.id] = message.postedAtMs
+            }
             val deliveries = actionable.map { (item, destId) ->
                 val delay = item.rule.batchWindowSec.coerceAtLeast(0) * 1_000L
                 val deliveryBodyCipher = if (item.body.isEmpty()) ByteArray(0) else secrets.encryptText(item.body)
-                lastMatch[item.rule.id] = message.postedAtMs
                 DeliveryEntity(
                     id = Ulid.generate(now),
                     eventId = eventId,

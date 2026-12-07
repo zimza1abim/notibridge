@@ -1721,6 +1721,7 @@ private data class ExportApp(
 internal enum class ImportFailureReason {
     READ_FAILED,
     INVALID_FORMAT,
+    INVALID_URL,
     INVALID_REGEX,
     UNSUPPORTED_REGEX,
     WRITE_FAILED,
@@ -1770,6 +1771,11 @@ internal suspend fun importConfigJson(text: String, dao: app.notibridge.storage.
     val file = runCatching { CoreJson.decodeFromString(ExportFile.serializer(), text) }.getOrNull()
         ?: return ImportOutcome.Failure(ImportFailureReason.INVALID_FORMAT)
     if (file.version < 1) return ImportOutcome.Failure(ImportFailureReason.INVALID_FORMAT)
+    for (dest in file.destinations) {
+        if (WebhookRequests.parseHttpsUrl(dest.url) == null) {
+            return ImportOutcome.Failure(ImportFailureReason.INVALID_URL)
+        }
+    }
     for (rule in file.rules) {
         val regexError = validateRuleRegexes(rule)
         if (regexError != null) {
@@ -1828,6 +1834,7 @@ internal fun formatImportOutcome(context: Context, outcome: ImportOutcome): Pair
     is ImportOutcome.Failure -> when (outcome.reason) {
         ImportFailureReason.READ_FAILED -> context.getString(R.string.settings_import_read_failed) to true
         ImportFailureReason.INVALID_FORMAT -> context.getString(R.string.settings_import_invalid) to true
+        ImportFailureReason.INVALID_URL -> context.getString(R.string.settings_import_bad_url) to true
         ImportFailureReason.INVALID_REGEX -> context.getString(R.string.settings_import_bad_regex) to true
         ImportFailureReason.UNSUPPORTED_REGEX -> context.getString(R.string.settings_import_unsupported_regex) to true
         ImportFailureReason.WRITE_FAILED -> context.getString(R.string.settings_import_write_failed) to true

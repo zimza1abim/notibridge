@@ -265,4 +265,56 @@ class ImportExportTest {
         assertTrue(dao.destinations().isEmpty())
         assertTrue(dao.rules().isEmpty())
     }
+
+    @Test
+    fun importRejectsNonHttpsOrInvalidWebhookUrlWithoutPartialWrite() = runBlocking {
+        val dao = db.dao()
+        val httpUrlBackup = """
+            {
+              "version": 1,
+              "destinations": [
+                {
+                  "id": "dest-http",
+                  "name": "Insecure",
+                  "url": "http://example.test/hook",
+                  "method": "POST",
+                  "enabled": true,
+                  "preset": "bearer",
+                  "timeoutMs": 15000,
+                  "cooldownSec": 0,
+                  "hourlyCap": 60
+                }
+              ],
+              "rules": [],
+              "apps": []
+            }
+        """.trimIndent()
+        val invalidHostBackup = """
+            {
+              "version": 1,
+              "destinations": [
+                {
+                  "id": "dest-bad",
+                  "name": "No Host",
+                  "url": "https://",
+                  "method": "POST",
+                  "enabled": true,
+                  "preset": "bearer",
+                  "timeoutMs": 15000,
+                  "cooldownSec": 0,
+                  "hourlyCap": 60
+                }
+              ],
+              "rules": [],
+              "apps": []
+            }
+        """.trimIndent()
+
+        assertEquals(ImportOutcome.Failure(ImportFailureReason.INVALID_URL), importConfigJson(httpUrlBackup, dao))
+        assertEquals(ImportOutcome.Failure(ImportFailureReason.INVALID_URL), importConfigJson(invalidHostBackup, dao))
+        assertTrue(dao.destinations().isEmpty())
+        val (msg, isError) = formatImportOutcome(context, ImportOutcome.Failure(ImportFailureReason.INVALID_URL))
+        assertTrue(isError)
+        assertTrue(msg.contains("HTTPS", ignoreCase = true))
+    }
 }

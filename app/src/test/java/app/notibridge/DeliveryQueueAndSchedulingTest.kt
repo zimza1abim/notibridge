@@ -7,8 +7,13 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
+import app.notibridge.core.Condition
 import app.notibridge.core.CoreJson
+import app.notibridge.core.Field
 import app.notibridge.core.MatchExpr
+import app.notibridge.core.MatchGroup
+import app.notibridge.core.Op
+import app.notibridge.core.RawMessage
 import app.notibridge.core.RawNotification
 import app.notibridge.delivery.DrainScheduler
 import app.notibridge.storage.AppSelectionEntity
@@ -260,6 +265,59 @@ class DeliveryQueueAndSchedulingTest {
         dao.upsertDestination(dest("dest-off", server.url("/off").toString(), enabled = true))
         app.container.deliverer.run()
         assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun collapsedLowerPriorityRuleStillUpdatesCooldownWithinBatch() = runBlocking {
+        val dao = app.container.db.dao()
+        dao.upsertDestination(dest("dest-cd", server.url("/cd").toString(), enabled = true))
+        dao.upsertApp(AppSelectionEntity("com.example.bank", "Bank", true, "APP", 1_000L))
+        // High-priority rule matches only "URGENT"; low-priority rule matches all with 60s cooldown.
+        val urgentMatch = CoreJson.encodeToString(
+            MatchExpr.serializer(),
+            MatchExpr(any = listOf(MatchGroup(listOf(Condition(Field.BODY, Op.CONTAINS, "URGENT"))))),
+        )
+        dao.upsertRule(
+            rule("r-urgent", priority = 20, otpPolicy = "pass", destId = "dest-cd").copy(
+                matchJson = urgentMatch,
+            ),
+        )
+        dao.upsertRule(
+            rule("r-low-cd", priority = 10, otpPolicy = "pass", destId = "dest-cd").copy(
+                cooldownSec = 60,
+            ),
+        )
+        app.container.settings.setCaptureEnabled(true)
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        val now = System.currentTimeMillis()
+        app.container.pipeline.onPosted(
+            RawNotification(
+                packageName = "com.example.bank",
+                appLabel = "Bank",
+                sbnKey = "k-cd",
+                postTimeMs = now,
+                isGroupSummary = false,
+                category = "msg",
+                channelId = "ch",
+                title = "Bank",
+                text = "URGENT alert",
+                bigText = null,
+                textLines = null,
+                ticker = null,
+                messages = listOf(
+                    RawMessage(sender = "Bank", text = "URGENT alert", timeMs = now - 1_000L),
+                    RawMessage(sender = "Bank", text = "Follow-up info", timeMs = now),
+                ),
+                messagingStyle = true,
+            ),
+        )
+
+        // Message 1 matched both rules and collapsed to r-urgent, updating r-low-cd's lastMatch.
+        // Message 2 does not match r-urgent and must be suppressed by r-low-cd's 60s cooldown!
+        assertEquals(1, server.requestCount)
+        val body = server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8()
+        assertTrue(body.contains("URGENT alert"))
     }
 
     private fun dest(id: String, url: String, enabled: Boolean) = DestinationEntity(
