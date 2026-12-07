@@ -15,7 +15,8 @@ object Backoff {
         if (index !in BASE_SECONDS.indices) return null
         val baseMs = BASE_SECONDS[index] * 1_000L
         val chosen = maxOf(baseMs, retryAfterMs ?: 0L)
-        return jitter(chosen, jitterUnit)
+        val jittered = jitter(chosen, jitterUnit)
+        return if (retryAfterMs != null) maxOf(retryAfterMs, jittered) else jittered
     }
 
     fun jitter(baseMs: Long, unit: Double): Long {
@@ -29,6 +30,7 @@ object Backoff {
         val code = result.httpCode ?: return SendOutcome.RETRY
         return when {
             code in 200..299 -> SendOutcome.SENT
+            code in 300..399 -> SendOutcome.DEAD
             code == 401 || code == 403 -> SendOutcome.AUTH_PAUSE
             code == 408 || code == 429 -> SendOutcome.RETRY
             code in permanent -> SendOutcome.DEAD

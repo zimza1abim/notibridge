@@ -102,8 +102,10 @@ object WebhookRequests {
     }
 
     fun reason(code: Int?, errorClass: String?): String = when {
+        errorClass == "keystore" -> "Device key changed. Re-enter webhook key"
         code == 401 || code == 403 || errorClass == "auth" -> "Key does not match"
         code == 404 -> "Address was not found"
+        code != null && code in 300..399 -> "Address redirected"
         errorClass == "network" || errorClass == "timeout" || errorClass == "tls" -> "Network is unavailable"
         code == 400 || errorClass == "config" -> "Address is invalid"
         errorClass == "aged" -> "It is too old"

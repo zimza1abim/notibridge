@@ -140,6 +140,7 @@ class WebhookClient(
                 .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
                 .followRedirects(false)
                 .followSslRedirects(false)
+                .retryOnConnectionFailure(false)
                 .build()
         } catch (error: Exception) {
             return PreparedCall(
@@ -155,9 +156,21 @@ class WebhookClient(
     }
 
     private fun parseResponse(response: Response, started: Long): WireResult {
-        val snippet = response.body?.string()?.take(200)
+        val rawSnippet = runCatching {
+            response.peekBody(MAX_SNIPPET_BYTES).string().take(200)
+        }.getOrNull()
         val retryAfter = parseRetryAfter(response.header("Retry-After"))
-        val errorClass = if (response.isSuccessful) null else "http"
+        val isRedirect = response.code in 300..399
+        val location = if (isRedirect) response.header("Location") else null
+        val snippet = when {
+            isRedirect && !location.isNullOrBlank() -> "Moved to $location".take(200)
+            else -> rawSnippet
+        }
+        val errorClass = when {
+            response.isSuccessful -> null
+            isRedirect -> "config"
+            else -> "http"
+        }
         return WireResult(
             attempt = AttemptResult(
                 httpCode = response.code,
@@ -191,6 +204,7 @@ class WebhookClient(
 
     companion object {
         private val JSON = WebhookRequests.CONTENT_TYPE.toMediaType()
+        private const val MAX_SNIPPET_BYTES = 1024L
         const val USER_AGENT = "NotiBridge/0.1.0"
     }
 }

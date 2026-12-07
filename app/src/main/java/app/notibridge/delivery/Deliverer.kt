@@ -88,26 +88,23 @@ class Deliverer(
         var dead = 0
         var processed = 0
         val held = LinkedHashMap<String, MutableList<Triple<DeliveryEntity, EventEntity, DestinationEntity>>>()
-        val sentThisRun = HashMap<String, MutableList<Long>>()
         for ((delivery, event, destination) in ordered) {
-            val decision = hold(now, destination, sentThisRun[destination.id].orEmpty())
+            val checkNow = System.currentTimeMillis()
+            val decision = hold(checkNow, destination)
             if (!decision.send) {
                 if (decision.becauseCap) {
                     held.getOrPut(destination.id) { mutableListOf() }.add(Triple(delivery, event, destination))
                 } else {
                     val retryAt = decision.retryAtMs
                     if (retryAt != null) {
-                        postpone(delivery, retryAt, now)
+                        postpone(delivery, retryAt, checkNow)
                         processed++
                     }
                 }
                 continue
             }
-            val outcome = sendOne(delivery, event, destination, now, summary = false)
+            val outcome = sendOne(delivery, event, destination, summary = false)
             processed++
-            if (outcome == SendOutcome.SENT) {
-                sentThisRun.getOrPut(destination.id) { mutableListOf() }.add(System.currentTimeMillis())
-            }
             if (outcome == SendOutcome.DEAD) dead++
         }
         for ((destinationId, rows) in held) {
@@ -141,10 +138,9 @@ class Deliverer(
     private suspend fun hold(
         now: Long,
         destination: DestinationEntity,
-        extraSent: List<Long>,
     ) = DestinationLimits.decide(
         nowMs = now,
-        recentSentAt = dao.successTimes(destination.id, now - 3_600_000L) + extraSent,
+        recentSentAt = dao.successTimes(destination.id, now - 3_600_000L),
         cooldownSec = destination.cooldownSec,
         lastSentAtMs = dao.lastSuccess(destination.id),
         hourlyCap = destination.hourlyCap,
@@ -167,9 +163,9 @@ class Deliverer(
         delivery: DeliveryEntity,
         event: EventEntity,
         destination: DestinationEntity,
-        now: Long,
         summary: Boolean,
     ): SendOutcome {
+        val now = System.currentTimeMillis()
         val prefs = settings.current()
         if (!delivery.ignoreAge && !summary && Backoff.agedOut(event.postedAt, now)) {
             mark(delivery, "DEAD", delivery.attemptCount, now, null, "aged", now)
@@ -192,22 +188,35 @@ class Deliverer(
         }
         val timestamp = now / 1_000L
         val stored = linkedMapOf<String, String>()
-        dao.headers(destination.id).forEach { header ->
+        for (header in dao.headers(destination.id)) {
             val value = try {
                 secrets.decryptText(header.valueCipher)
-            } catch (_: Exception) {
-                ""
+            } catch (error: Exception) {
+                Log.w(TAG, "header decrypt failed ${error.javaClass.simpleName}")
+                mark(delivery, "PAUSED", delivery.attemptCount, now, null, "keystore", now)
+                dao.setPaused(destination.id, "keystore")
+                dao.pauseQueue(destination.id, now)
+                alerts.auth()
+                return SendOutcome.AUTH_PAUSE
             }
             if (header.name.isNotBlank() && value.isNotBlank()) stored[header.name] = value
         }
         val signature = if (destination.hmacEnabled) {
-            val secret = destination.hmacSecretCipher?.let {
+            val secretCipher = destination.hmacSecretCipher
+            val secret = if (secretCipher == null) {
+                ""
+            } else {
                 try {
-                    secrets.decryptText(it)
-                } catch (_: Exception) {
-                    ""
+                    secrets.decryptText(secretCipher)
+                } catch (error: Exception) {
+                    Log.w(TAG, "hmac decrypt failed ${error.javaClass.simpleName}")
+                    mark(delivery, "PAUSED", delivery.attemptCount, now, null, "keystore", now)
+                    dao.setPaused(destination.id, "keystore")
+                    dao.pauseQueue(destination.id, now)
+                    alerts.auth()
+                    return SendOutcome.AUTH_PAUSE
                 }
-            }.orEmpty()
+            }
             if (secret.isBlank()) {
                 mark(delivery, "DEAD", delivery.attemptCount, now, null, "config", now)
                 return SendOutcome.DEAD
@@ -305,7 +314,7 @@ class Deliverer(
             ignoreAge = true,
         )
         if (!dao.insertFresh(event, listOf(delivery))) return false
-        return sendOne(delivery, event, destination, now, summary = true) == SendOutcome.SENT
+        return sendOne(delivery, event, destination, summary = true) == SendOutcome.SENT
     }
 
     private suspend fun buildBody(

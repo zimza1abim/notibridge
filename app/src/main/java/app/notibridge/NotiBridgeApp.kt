@@ -84,6 +84,7 @@ open class NotiBridgeApp : Application(), Configuration.Provider {
                 OkHttpClient.Builder()
                     .followRedirects(false)
                     .followSslRedirects(false)
+                    .retryOnConnectionFailure(false)
                     .build(),
             )
             val scheduler = DrainScheduler(app)
