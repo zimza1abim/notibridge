@@ -25,6 +25,11 @@ import app.notibridge.storage.DestinationEntity
 import app.notibridge.storage.EventEntity
 import app.notibridge.storage.SecretBox
 import app.notibridge.storage.SettingsStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 
@@ -37,7 +42,31 @@ class Deliverer(
     private val scheduler: DrainScheduler,
     private val alerts: Alerts,
 ) {
+    private val runMutex = Mutex()
+
     suspend fun run() {
+        runMutex.withLock {
+            scheduler.onDrainStart()
+            try {
+                var lastProcessed: Int
+                do {
+                    lastProcessed = runPass()
+                    val moreImmediate = lastProcessed > 0 && (dao.soonest()?.let { it <= System.currentTimeMillis() } == true)
+                } while (scheduler.consumePendingImmediate() || moreImmediate)
+                val soonest = dao.soonest()
+                if (soonest != null) {
+                    val delay = (soonest - System.currentTimeMillis()).coerceAtLeast(0L)
+                    if (delay > 0L || lastProcessed > 0) {
+                        scheduler.enqueueFollowUp(delay)
+                    }
+                }
+            } finally {
+                scheduler.onDrainEnd()
+            }
+        }
+    }
+
+    private suspend fun runPass(): Int {
         val now = System.currentTimeMillis()
         dao.recoverStuck(now - 120_000, now)
         val due = dao.due(now).sortedBy { delivery ->
@@ -56,6 +85,7 @@ class Deliverer(
         }.sortedBy { it.second.postedAt }
 
         var dead = 0
+        var processed = 0
         val held = LinkedHashMap<String, MutableList<Triple<DeliveryEntity, EventEntity, DestinationEntity>>>()
         val sentThisRun = HashMap<String, MutableList<Long>>()
         for ((delivery, event, destination) in ordered) {
@@ -65,11 +95,15 @@ class Deliverer(
                     held.getOrPut(destination.id) { mutableListOf() }.add(Triple(delivery, event, destination))
                 } else {
                     val retryAt = decision.retryAtMs
-                    if (retryAt != null) postpone(delivery, retryAt, now)
+                    if (retryAt != null) {
+                        postpone(delivery, retryAt, now)
+                        processed++
+                    }
                 }
                 continue
             }
             val outcome = sendOne(delivery, event, destination, now, summary = false)
+            processed++
             if (outcome == SendOutcome.SENT) {
                 sentThisRun.getOrPut(destination.id) { mutableListOf() }.add(System.currentTimeMillis())
             }
@@ -92,14 +126,15 @@ class Deliverer(
                         ignoreAge = delivery.ignoreAge,
                     )
                 }
+                processed += rows.size
             } else {
                 val retryAt = now + 60_000L
                 rows.forEach { (delivery, _, _) -> postpone(delivery, retryAt, now) }
+                processed += rows.size
             }
         }
         if (dead > 0) alerts.dead(dead)
-        val soonest = dao.soonest()
-        if (soonest != null) scheduler.enqueue((soonest - System.currentTimeMillis()).coerceAtLeast(0L))
+        return processed
     }
 
     private suspend fun hold(
@@ -187,44 +222,46 @@ class Deliverer(
             timestampSec = timestamp,
             signature = signature,
         )
-        val wire = client.send(destination.url, destination.method, body, headers, destination.timeoutMs)
-        dao.insertAttempt(
-            AttemptEntity(
-                id = Ulid.generate(now),
-                deliveryId = delivery.id,
-                at = now,
-                httpCode = wire.attempt.httpCode,
-                durationMs = wire.durationMs,
-                errorClass = wire.errorClass,
-                respSnippet = wire.snippet?.take(200),
-            ),
-        )
-        val outcome = Backoff.classify(wire.attempt)
-        val attempts = delivery.attemptCount + 1
-        val max = prefs.maxAttempts.coerceIn(1, Backoff.MAX_ATTEMPTS)
-        when (outcome) {
-            SendOutcome.SENT -> mark(delivery, "SENT", attempts, now, wire.attempt.httpCode, null, now)
-            SendOutcome.AUTH_PAUSE -> {
-                mark(delivery, "PAUSED", attempts, now, wire.attempt.httpCode, "auth", now)
-                dao.setPaused(destination.id, "auth")
-                dao.pauseQueue(destination.id, now)
-                alerts.auth()
-            }
-            SendOutcome.DEAD -> mark(delivery, "DEAD", attempts, now, wire.attempt.httpCode, wire.errorClass, now)
-            SendOutcome.RETRY -> {
-                if (attempts >= max) {
-                    mark(delivery, "DEAD", attempts, now, wire.attempt.httpCode, wire.errorClass, now)
-                    return SendOutcome.DEAD
+        val wire = client.sendSuspend(destination.url, destination.method, body, headers, destination.timeoutMs)
+        return withContext(NonCancellable) {
+            dao.insertAttempt(
+                AttemptEntity(
+                    id = Ulid.generate(now),
+                    deliveryId = delivery.id,
+                    at = now,
+                    httpCode = wire.attempt.httpCode,
+                    durationMs = wire.durationMs,
+                    errorClass = wire.errorClass,
+                    respSnippet = wire.snippet?.take(200),
+                ),
+            )
+            val outcome = Backoff.classify(wire.attempt)
+            val attempts = delivery.attemptCount + 1
+            val max = prefs.maxAttempts.coerceIn(1, Backoff.MAX_ATTEMPTS)
+            when (outcome) {
+                SendOutcome.SENT -> mark(delivery, "SENT", attempts, now, wire.attempt.httpCode, null, now)
+                SendOutcome.AUTH_PAUSE -> {
+                    mark(delivery, "PAUSED", attempts, now, wire.attempt.httpCode, "auth", now)
+                    dao.setPaused(destination.id, "auth")
+                    dao.pauseQueue(destination.id, now)
+                    alerts.auth()
                 }
-                val delay = Backoff.delayAfterFailure(attempts, wire.attempt.retryAfterMs, Math.random())
-                if (delay == null || (!delivery.ignoreAge && Backoff.delayExceedsBudget(event.postedAt, now, delay))) {
-                    mark(delivery, "DEAD", attempts, now, wire.attempt.httpCode, "aged", now)
-                    return SendOutcome.DEAD
+                SendOutcome.DEAD -> mark(delivery, "DEAD", attempts, now, wire.attempt.httpCode, wire.errorClass, now)
+                SendOutcome.RETRY -> {
+                    if (attempts >= max) {
+                        mark(delivery, "DEAD", attempts, now, wire.attempt.httpCode, wire.errorClass, now)
+                        return@withContext SendOutcome.DEAD
+                    }
+                    val delay = Backoff.delayAfterFailure(attempts, wire.attempt.retryAfterMs, Math.random())
+                    if (delay == null || (!delivery.ignoreAge && Backoff.delayExceedsBudget(event.postedAt, now, delay))) {
+                        mark(delivery, "DEAD", attempts, now, wire.attempt.httpCode, "aged", now)
+                        return@withContext SendOutcome.DEAD
+                    }
+                    mark(delivery, "RETRY_WAIT", attempts, now + delay, wire.attempt.httpCode, wire.errorClass, now)
                 }
-                mark(delivery, "RETRY_WAIT", attempts, now + delay, wire.attempt.httpCode, wire.errorClass, now)
             }
+            if (outcome == SendOutcome.RETRY && attempts >= max) SendOutcome.DEAD else outcome
         }
-        return if (outcome == SendOutcome.RETRY && attempts >= max) SendOutcome.DEAD else outcome
     }
 
     private suspend fun sendSummary(destination: DestinationEntity, count: Int, now: Long): Boolean {
@@ -403,6 +440,8 @@ class DeliveryWorker(
         return try {
             app.container.deliverer.run()
             Result.success()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             Log.w("NotiBridge", "drain ${error.javaClass.simpleName}")
             Result.retry()

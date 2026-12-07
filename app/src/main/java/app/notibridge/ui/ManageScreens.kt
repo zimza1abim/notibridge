@@ -1028,7 +1028,7 @@ internal suspend fun testDestination(app: NotiBridgeApp, id: String, title: Stri
             userAgent = "NotiBridge/${BuildConfig.VERSION_NAME}",
         )
         val wire = withContext(Dispatchers.IO) {
-            app.container.webhook.send(clean, destination.method, bytes, headers, destination.timeoutMs)
+            app.container.webhook.sendSuspend(clean, destination.method, bytes, headers, destination.timeoutMs)
         }
         WebhookRequests.describe(wire.attempt.httpCode, wire.errorClass, wire.snippet)
     } catch (cancelled: CancellationException) {
