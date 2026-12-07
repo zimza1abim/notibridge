@@ -131,7 +131,14 @@
     <string name="rules_test">Test with recent notifications</string>
     <string name="rules_add">Add rule</string>
     <string name="rules_save">Save</string>
-    <string name="rules_delete">Delete</string>
+    <string name="rules_delete">Delete rule</string>
+    <string name="rules_delete_confirm_title">Delete this rule?</string>
+    <string name="rules_delete_confirm_body">Notifications matched only by this rule will no longer be forwarded.</string>
+    <string name="rules_remove_condition">Remove condition</string>
+    <string name="rules_remove_group">Remove Or group</string>
+    <string name="rules_field">Field</string>
+    <string name="rules_operator">Operator</string>
+    <string name="rules_otp_label">OTP handling</string>
     <string name="rules_name">Name</string>
     <string name="rules_scope_app">Only the packages listed</string>
     <string name="rules_scope_msg">Apps marked as message (SMS) or chat (RCS)</string>

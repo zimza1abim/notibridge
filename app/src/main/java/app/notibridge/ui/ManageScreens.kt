@@ -61,6 +61,7 @@ import app.notibridge.core.CoreJson
 import app.notibridge.core.EventKind
 import app.notibridge.core.Field
 import app.notibridge.core.Incoming
+import app.notibridge.core.MaskRule
 import app.notibridge.core.MatchExpr
 import app.notibridge.core.MatchGroup
 import app.notibridge.core.Op
@@ -276,32 +277,37 @@ fun RulesScreen(onBack: () -> Unit, onEdit: (String?) -> Unit) {
     val colors = LocalNbColors.current
     val app = LocalContext.current.applicationContext as NotiBridgeApp
     val rules by app.container.db.dao().observeRules().collectAsState(emptyList())
-    Column(Modifier.fillMaxSize().background(colors.paper).padding(horizontal = 24.dp)) {
-        BackLink(onBack)
-        Text(stringResource(R.string.rules_title), style = MaterialTheme.typography.titleLarge, color = colors.ink)
-        Spacer(Modifier.height(8.dp))
+    val sorted = remember(rules) { rules.sortedByDescending { it.priority } }
+    Column(Modifier.fillMaxSize().background(colors.paper).padding(horizontal = NbSpacing.screenHorizontal)) {
+        NbTopBar(title = stringResource(R.string.rules_title), onBack = onBack)
+        Spacer(Modifier.height(NbSpacing.xs))
         Text(stringResource(R.string.rules_lead), style = MaterialTheme.typography.bodyLarge, color = colors.ink2)
-        Spacer(Modifier.height(16.dp))
-        if (rules.isEmpty()) {
-            Text(stringResource(R.string.rules_empty), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
-            Spacer(Modifier.height(24.dp))
-            LineFlower()
-        }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            rules.sortedByDescending { it.priority }.forEach { rule ->
-                Text(
-                    rule.name,
-                    color = if (rule.enabled) colors.ink else colors.ink3,
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onEdit(rule.id) }
-                        .padding(vertical = 14.dp),
-                )
+        Spacer(Modifier.height(NbSpacing.lg))
+        if (sorted.isEmpty()) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.rules_empty), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
+                Spacer(Modifier.height(NbSpacing.xl))
+                LineFlower()
+            }
+        } else {
+            LazyColumn(Modifier.weight(1f)) {
+                itemsIndexed(sorted, key = { _, rule -> rule.id }) { index, rule ->
+                    Text(
+                        rule.name,
+                        color = if (rule.enabled) colors.ink else colors.ink3,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.Button, onClickLabel = rule.name) { onEdit(rule.id) }
+                            .padding(vertical = NbSpacing.md),
+                    )
+                    if (index != sorted.lastIndex) NbDivider()
+                }
             }
         }
+        Spacer(Modifier.height(NbSpacing.sm))
         NbButton(stringResource(R.string.rules_add)) { onEdit(null) }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(NbSpacing.lg))
     }
 }
 
@@ -312,123 +318,167 @@ fun RuleEditScreen(id: String?, onBack: () -> Unit) {
     val app = context.applicationContext as NotiBridgeApp
     val scope = rememberCoroutineScope()
     val destinations by app.container.db.dao().observeDestinations().collectAsState(emptyList())
-    var loaded by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("") }
-    var enabled by remember { mutableStateOf(true) }
-    var priority by remember { mutableStateOf("0") }
-    var messaging by remember { mutableStateOf(false) }
-    var packages by remember { mutableStateOf("") }
-    var otp by remember { mutableStateOf(OtpPolicy.MASK) }
-    var includeBody by remember { mutableStateOf(true) }
-    var stop by remember { mutableStateOf(false) }
-    var cooldown by remember { mutableStateOf("0") }
-    var batch by remember { mutableStateOf("0") }
-    var destinationId by remember { mutableStateOf("") }
-    var groups by remember { mutableStateOf(listOf(listOf(Condition(Field.BODY, Op.CONTAINS, "")))) }
-    var testNote by remember { mutableStateOf("") }
-    var testing by remember { mutableStateOf(false) }
-    var testJob by remember { mutableStateOf<Job?>(null) }
-    if (!loaded) {
-        loaded = true
-        if (id != null) {
-            scope.launch {
-                val entity = app.container.db.dao().rule(id) ?: return@launch
-                val rule = entity.toCoreOrNull(CoreJson) ?: return@launch
-                name = rule.name
-                enabled = rule.enabled
-                priority = rule.priority.toString()
-                messaging = rule.scopeKind == ScopeKind.MESSAGING
-                packages = rule.scopePackages.joinToString(" ")
-                otp = rule.otpPolicy
-                includeBody = rule.includeBody
-                stop = rule.stopOnMatch
-                cooldown = rule.cooldownSec.toString()
-                batch = rule.batchWindowSec.toString()
-                destinationId = rule.destinationId
-                groups = rule.match.any.map { it.all }.ifEmpty { listOf(emptyList()) }
-            }
+    var loaded by rememberSaveable(id) { mutableStateOf(false) }
+    var name by rememberSaveable(id) { mutableStateOf("") }
+    var enabled by rememberSaveable(id) { mutableStateOf(true) }
+    var priority by rememberSaveable(id) { mutableStateOf("0") }
+    var messaging by rememberSaveable(id) { mutableStateOf(false) }
+    var packages by rememberSaveable(id) { mutableStateOf("") }
+    var otpName by rememberSaveable(id) { mutableStateOf(OtpPolicy.MASK.name) }
+    val otp = runCatching { OtpPolicy.valueOf(otpName) }.getOrDefault(OtpPolicy.MASK)
+    var includeBody by rememberSaveable(id) { mutableStateOf(true) }
+    var stop by rememberSaveable(id) { mutableStateOf(false) }
+    var cooldown by rememberSaveable(id) { mutableStateOf("0") }
+    var batch by rememberSaveable(id) { mutableStateOf("0") }
+    var destinationId by rememberSaveable(id) { mutableStateOf("") }
+    var masks by remember(id) { mutableStateOf<List<MaskRule>>(emptyList()) }
+    var groups by remember(id) { mutableStateOf(listOf(listOf(Condition(Field.BODY, Op.CONTAINS, "")))) }
+    var testNote by remember(id) { mutableStateOf("") }
+    var testing by remember(id) { mutableStateOf(false) }
+    var testJob by remember(id) { mutableStateOf<Job?>(null) }
+    var askDelete by remember { mutableStateOf(false) }
+    LaunchedEffect(id) {
+        if (id != null && !loaded) {
+            val entity = app.container.db.dao().rule(id) ?: return@LaunchedEffect
+            val rule = entity.toCoreOrNull(CoreJson) ?: return@LaunchedEffect
+            name = rule.name
+            enabled = rule.enabled
+            priority = rule.priority.toString()
+            messaging = rule.scopeKind == ScopeKind.MESSAGING
+            packages = rule.scopePackages.joinToString(" ")
+            otpName = rule.otpPolicy.name
+            includeBody = rule.includeBody
+            stop = rule.stopOnMatch
+            cooldown = rule.cooldownSec.toString()
+            batch = rule.batchWindowSec.toString()
+            destinationId = rule.destinationId
+            masks = rule.masks
+            groups = rule.match.any.map { it.all }.ifEmpty { listOf(emptyList()) }
+            loaded = true
         }
     }
+    val fieldOptions = Field.entries.map { it to fieldLabel(it) }
+    val opOptions = Op.entries.map { it to opLabel(it) }
+    val noDestLabel = stringResource(R.string.rules_no_dest)
+    val destOptions = listOf("" to noDestLabel) + destinations.map { it.id to it.name }
+    val selectedDestLabel = destinations.firstOrNull { it.id == destinationId }?.name ?: noDestLabel
+
     Column(
-        Modifier.fillMaxSize().background(colors.paper).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+        Modifier
+            .fillMaxSize()
+            .background(colors.paper)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = NbSpacing.screenHorizontal),
     ) {
-        BackLink(onBack)
-        Text(stringResource(R.string.rules_title), style = MaterialTheme.typography.titleLarge, color = colors.ink)
-        Spacer(Modifier.height(8.dp))
+        NbTopBar(title = stringResource(R.string.rules_title), onBack = onBack)
+        Spacer(Modifier.height(NbSpacing.xs))
         HelpLine(stringResource(R.string.rules_lead))
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(NbSpacing.lg))
         NbField(name, { name = it }, stringResource(R.string.rules_name))
-        Spacer(Modifier.height(12.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.rules_enabled), modifier = Modifier.weight(1f), color = colors.ink)
-            NbSwitch(enabled) { enabled = it }
-        }
-        NbField(priority, { priority = it }, stringResource(R.string.rules_priority))
-        Spacer(Modifier.height(8.dp))
-        TextLink(if (messaging) stringResource(R.string.rules_scope_msg) else stringResource(R.string.rules_scope_app)) {
-            messaging = !messaging
-        }
-        NbField(packages, { packages = it }, stringResource(R.string.rules_packages))
-        Spacer(Modifier.height(8.dp))
-        TextLink(otpLabel(otp)) {
-            otp = when (otp) {
-                OtpPolicy.MASK -> OtpPolicy.PASS
-                OtpPolicy.PASS -> OtpPolicy.DROP
-                OtpPolicy.DROP -> OtpPolicy.MASK
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.rules_include), modifier = Modifier.weight(1f), color = colors.ink)
-            NbSwitch(includeBody) { includeBody = it }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.rules_stop), modifier = Modifier.weight(1f), color = colors.ink)
-            NbSwitch(stop) { stop = it }
-        }
-        NbField(cooldown, { cooldown = it }, stringResource(R.string.rules_cooldown))
-        Spacer(Modifier.height(8.dp))
-        NbField(batch, { batch = it }, stringResource(R.string.rules_batch))
-        Spacer(Modifier.height(8.dp))
-        val destName = destinations.firstOrNull { it.id == destinationId }?.name
-            ?: stringResource(R.string.rules_no_dest)
-        TextLink("$destName") {
-            val ids = destinations.map { it.id }
-            val index = ids.indexOf(destinationId)
-            destinationId = if (ids.isEmpty()) "" else ids[(index + 1) % ids.size]
-        }
-        Spacer(Modifier.height(12.dp))
+        NbSwitchRow(stringResource(R.string.rules_enabled), checked = enabled, onCheckedChange = { enabled = it })
+        NbField(
+            value = priority,
+            onValue = { priority = it },
+            label = stringResource(R.string.rules_priority),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        )
+        SectionLabel(stringResource(R.string.rules_scope_label))
+        NbSegmentedSelector(
+            options = listOf(
+                false to stringResource(R.string.rules_scope_app),
+                true to stringResource(R.string.rules_scope_msg),
+            ),
+            selected = messaging,
+            onSelect = { messaging = it },
+        )
+        Spacer(Modifier.height(NbSpacing.md))
+        NbField(
+            value = packages,
+            onValue = { packages = it },
+            label = stringResource(R.string.rules_packages),
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, capitalization = KeyboardCapitalization.None),
+        )
+        SectionLabel(stringResource(R.string.rules_otp_label))
+        NbSegmentedSelector(
+            options = listOf(
+                OtpPolicy.MASK to stringResource(R.string.rules_otp_mask),
+                OtpPolicy.PASS to stringResource(R.string.rules_otp_pass),
+                OtpPolicy.DROP to stringResource(R.string.rules_otp_drop),
+            ),
+            selected = otp,
+            onSelect = { otpName = it.name },
+        )
+        Spacer(Modifier.height(NbSpacing.sm))
+        NbSwitchRow(stringResource(R.string.rules_include), checked = includeBody, onCheckedChange = { includeBody = it })
+        NbSwitchRow(stringResource(R.string.rules_stop), checked = stop, onCheckedChange = { stop = it })
+        NbField(
+            value = cooldown,
+            onValue = { cooldown = it },
+            label = stringResource(R.string.rules_cooldown),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        )
+        Spacer(Modifier.height(NbSpacing.sm))
+        NbField(
+            value = batch,
+            onValue = { batch = it },
+            label = stringResource(R.string.rules_batch),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        )
+        Spacer(Modifier.height(NbSpacing.md))
+        NbDropdownField(
+            label = stringResource(R.string.rules_dest),
+            options = destOptions,
+            selectedLabel = selectedDestLabel,
+            onSelect = { destinationId = it },
+        )
+        Spacer(Modifier.height(NbSpacing.lg))
         groups.forEachIndexed { groupIndex, conditions ->
             if (groupIndex > 0) {
-                Text(stringResource(R.string.rules_or), color = colors.ink3, style = MaterialTheme.typography.labelMedium)
+                NbDivider()
+                Spacer(Modifier.height(NbSpacing.sm))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.rules_or),
+                        color = colors.ink3,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextLink(stringResource(R.string.rules_remove_group), danger = true) {
+                        groups = groups.filterIndexed { gi, _ -> gi != groupIndex }
+                    }
+                }
             }
             conditions.forEachIndexed { index, condition ->
                 if (index > 0) {
                     Text(stringResource(R.string.rules_and), color = colors.ink3, style = MaterialTheme.typography.labelMedium)
+                    Spacer(Modifier.height(NbSpacing.xs))
                 }
-                Text(
-                    "${fieldLabel(condition.field)} · ${opLabel(condition.op)}",
-                    color = colors.ink,
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.clickable {
+                NbDropdownField(
+                    label = stringResource(R.string.rules_field),
+                    options = fieldOptions,
+                    selectedLabel = fieldLabel(condition.field),
+                    onSelect = { nextField ->
                         groups = groups.mapIndexed { gi, list ->
                             if (gi != groupIndex) list else list.mapIndexed { ci, item ->
-                                if (ci != index) item else item.copy(op = item.op.next())
+                                if (ci != index) item else item.copy(field = nextField)
                             }
                         }
                     },
                 )
-                Text(
-                    stringResource(R.string.rules_cycle),
-                    color = colors.ink3,
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.clickable {
+                Spacer(Modifier.height(NbSpacing.xs))
+                NbDropdownField(
+                    label = stringResource(R.string.rules_operator),
+                    options = opOptions,
+                    selectedLabel = opLabel(condition.op),
+                    onSelect = { nextOp ->
                         groups = groups.mapIndexed { gi, list ->
                             if (gi != groupIndex) list else list.mapIndexed { ci, item ->
-                                if (ci != index) item else item.copy(field = item.field.next())
+                                if (ci != index) item else item.copy(op = nextOp)
                             }
                         }
                     },
                 )
+                Spacer(Modifier.height(NbSpacing.xs))
                 NbField(condition.value, { value ->
                     groups = groups.mapIndexed { gi, list ->
                         if (gi != groupIndex) list else list.mapIndexed { ci, item ->
@@ -436,6 +486,12 @@ fun RuleEditScreen(id: String?, onBack: () -> Unit) {
                         }
                     }
                 }, stringResource(R.string.rules_value))
+                TextLink(stringResource(R.string.rules_remove_condition), danger = true) {
+                    val updated = groups.mapIndexed { gi, list ->
+                        if (gi != groupIndex) list else list.filterIndexed { ci, _ -> ci != index }
+                    }.filter { it.isNotEmpty() }
+                    groups = updated.ifEmpty { listOf(emptyList()) }
+                }
             }
             TextLink(stringResource(R.string.rules_add_and)) {
                 groups = groups.mapIndexed { gi, list ->
@@ -446,24 +502,26 @@ fun RuleEditScreen(id: String?, onBack: () -> Unit) {
         TextLink(stringResource(R.string.rules_add_or)) {
             groups = groups + listOf(listOf(Condition(Field.BODY, Op.CONTAINS, "")))
         }
+        Spacer(Modifier.height(NbSpacing.sm))
         if (testing) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = NbSpacing.sm)) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),
                     strokeWidth = 2.dp,
                     color = colors.ink,
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(NbSpacing.sm))
                 Text(stringResource(R.string.rules_testing), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
             }
         } else if (testNote.isNotBlank()) {
             Text(testNote, color = colors.ink, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(NbSpacing.sm))
         }
         val failText = stringResource(R.string.rules_test_fail)
         val okText = stringResource(R.string.rules_test_ok)
         val badRegexText = stringResource(R.string.rules_bad_regex)
-        TextLink(stringResource(R.string.rules_test)) {
-            val draft = draftRule(id, name, enabled, priority, messaging, packages, otp, includeBody, stop, cooldown, batch, destinationId, groups)
+        NbOutlinedButton(stringResource(R.string.rules_test)) {
+            val draft = draftRule(id, name, enabled, priority, messaging, packages, otp, includeBody, stop, cooldown, batch, destinationId, groups, masks)
             testJob?.cancel()
             testing = true
             var launched: Job? = null
@@ -477,7 +535,7 @@ fun RuleEditScreen(id: String?, onBack: () -> Unit) {
             }
             testJob = launched
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(NbSpacing.md))
         NbButton(stringResource(R.string.rules_save)) {
             val invalidRegex = groups.flatten().any { cond ->
                 (cond.op == Op.REGEX || cond.op == Op.NOT_REGEX) &&
@@ -489,34 +547,35 @@ fun RuleEditScreen(id: String?, onBack: () -> Unit) {
                 return@NbButton
             }
             scope.launch {
-                val draft = draftRule(id, name, enabled, priority, messaging, packages, otp, includeBody, stop, cooldown, batch, destinationId, groups)
+                val draft = draftRule(id, name, enabled, priority, messaging, packages, otp, includeBody, stop, cooldown, batch, destinationId, groups, masks)
                 app.container.db.dao().upsertRule(draft.toEntity())
                 onBack()
             }
         }
         if (id != null) {
-            Spacer(Modifier.height(8.dp))
-            TextLink(stringResource(R.string.rules_delete)) {
+            Spacer(Modifier.height(NbSpacing.md))
+            NbOutlinedButton(stringResource(R.string.rules_delete), danger = true) {
+                askDelete = true
+            }
+        }
+        Spacer(Modifier.height(NbSpacing.xl))
+    }
+    if (askDelete && id != null) {
+        NbConfirmDialog(
+            title = stringResource(R.string.rules_delete_confirm_title),
+            body = stringResource(R.string.rules_delete_confirm_body),
+            confirmLabel = stringResource(R.string.rules_delete),
+            onConfirm = {
+                askDelete = false
                 scope.launch {
                     app.container.db.dao().deleteRule(id)
                     onBack()
                 }
-            }
-        }
-        Spacer(Modifier.height(24.dp))
+            },
+            onDismiss = { askDelete = false },
+        )
     }
 }
-
-@Composable
-private fun otpLabel(policy: OtpPolicy): String = when (policy) {
-    OtpPolicy.PASS -> stringResource(R.string.rules_otp_pass)
-    OtpPolicy.DROP -> stringResource(R.string.rules_otp_drop)
-    OtpPolicy.MASK -> stringResource(R.string.rules_otp_mask)
-}
-
-private fun Op.next(): Op = Op.entries[(ordinal + 1) % Op.entries.size]
-
-private fun Field.next(): Field = Field.entries[(ordinal + 1) % Field.entries.size]
 
 @Composable
 private fun fieldLabel(field: Field): String = when (field) {
@@ -583,6 +642,7 @@ private fun draftRule(
     batch: String,
     destinationId: String,
     groups: List<List<Condition>>,
+    masks: List<MaskRule> = emptyList(),
 ): Rule {
     val cleaned = groups.map { group ->
         MatchGroup(group.filter { it.value.isNotBlank() })
@@ -596,6 +656,7 @@ private fun draftRule(
         scopePackages = packages.split(" ", ",", "\n").map { it.trim() }.filter { it.isNotEmpty() },
         match = MatchExpr(cleaned),
         otpPolicy = otp,
+        masks = masks,
         includeBody = includeBody,
         stopOnMatch = stop,
         cooldownSec = cooldown.toIntOrNull() ?: 0,
@@ -617,7 +678,7 @@ private fun Rule.toEntity(): RuleEntity = RuleEntity(
         OtpPolicy.DROP -> "drop"
         OtpPolicy.MASK -> "mask"
     },
-    maskJson = "[]",
+    maskJson = CoreJson.encodeToString(ListSerializer(MaskRule.serializer()), masks),
     includeBody = includeBody,
     cooldownSec = cooldownSec,
     batchWindowSec = batchWindowSec,
@@ -1223,6 +1284,12 @@ internal suspend fun testDestinationResult(
     }
 }
 
+private enum class SettingsPicker {
+    THEME,
+    RETENTION,
+    RETRIES,
+}
+
 @Composable
 fun SettingsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit) {
     val colors = LocalNbColors.current
@@ -1231,6 +1298,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit) {
     val scope = rememberCoroutineScope()
     val settings by app.container.settings.flow.collectAsState(app.container.settings.current())
     var note by remember { mutableStateOf("") }
+    var openPicker by remember { mutableStateOf<SettingsPicker?>(null) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
             scope.launch {
@@ -1243,63 +1311,97 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit) {
         if (uri != null) scope.launch { importConfig(context, app, uri) }
     }
     Column(
-        Modifier.fillMaxSize().background(colors.paper).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+        Modifier
+            .fillMaxSize()
+            .background(colors.paper)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = NbSpacing.screenHorizontal),
     ) {
-        BackLink(onBack)
-        Text(stringResource(R.string.settings_title), style = MaterialTheme.typography.titleLarge, color = colors.ink)
-        Spacer(Modifier.height(8.dp))
+        NbTopBar(title = stringResource(R.string.settings_title), onBack = onBack)
         SettingRow(stringResource(R.string.settings_theme_row), themeLabel(settings.theme)) {
-            val next = when (settings.theme) {
-                BridgeSettings.THEME_DARK -> BridgeSettings.THEME_LIGHT
-                BridgeSettings.THEME_LIGHT -> BridgeSettings.THEME_SYSTEM
-                else -> BridgeSettings.THEME_DARK
-            }
-            scope.launch { app.container.settings.setTheme(next) }
+            openPicker = SettingsPicker.THEME
         }
+        NbDivider()
         SettingRow(stringResource(R.string.settings_retention_row), stringResource(R.string.settings_days, settings.bodyRetentionDays)) {
-            val next = when (settings.bodyRetentionDays) {
-                1 -> 7
-                7 -> 30
-                else -> 1
-            }
-            scope.launch { app.container.settings.setBodyRetentionDays(next) }
+            openPicker = SettingsPicker.RETENTION
         }
+        NbDivider()
         SettingRow(stringResource(R.string.settings_retry_row), stringResource(R.string.settings_retry_value, settings.maxAttempts)) {
-            val next = if (settings.maxAttempts >= 9) 3 else settings.maxAttempts + 1
-            scope.launch { app.container.settings.setMaxAttempts(next) }
+            openPicker = SettingsPicker.RETRIES
         }
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
-            Text(stringResource(R.string.settings_exclude), modifier = Modifier.weight(1f), color = colors.ink, style = MaterialTheme.typography.bodyLarge)
-            NbSwitch(settings.excludeBody) { scope.launch { app.container.settings.setExcludeBody(it) } }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.settings_quiet), color = colors.ink, style = MaterialTheme.typography.bodyLarge)
-                Text(stringResource(R.string.settings_quiet_help), color = colors.ink3, style = MaterialTheme.typography.labelSmall)
-            }
-            NbSwitch(settings.quietEnabled) {
+        NbDivider()
+        NbSwitchRow(
+            title = stringResource(R.string.settings_exclude),
+            checked = settings.excludeBody,
+            onCheckedChange = { scope.launch { app.container.settings.setExcludeBody(it) } },
+        )
+        NbDivider()
+        NbSwitchRow(
+            title = stringResource(R.string.settings_quiet),
+            detail = stringResource(R.string.settings_quiet_help),
+            checked = settings.quietEnabled,
+            onCheckedChange = {
                 scope.launch {
                     app.container.settings.setQuiet(it, settings.quietStartMinute, settings.quietEndMinute)
                 }
-            }
-        }
+            },
+        )
+        NbDivider()
         SettingRow(stringResource(R.string.settings_export), stringResource(R.string.settings_export_note)) { export.launch("notibridge.json") }
+        NbDivider()
         SettingRow(stringResource(R.string.settings_import), stringResource(R.string.settings_export_note)) {
             import.launch(arrayOf("application/json", "*/*"))
         }
-        if (note.isNotBlank()) Text(note, color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
+        NbDivider()
+        if (note.isNotBlank()) {
+            Spacer(Modifier.height(NbSpacing.sm))
+            Text(note, color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
+        }
         TextLink(stringResource(R.string.settings_diag)) { onOpen(Screen.Diagnostics) }
         TextLink(stringResource(R.string.settings_about)) { onOpen(Screen.License) }
+        Spacer(Modifier.height(NbSpacing.sm))
         Text(stringResource(R.string.settings_version, BuildConfig.VERSION_NAME), color = colors.ink3, style = MaterialTheme.typography.labelSmall)
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(NbSpacing.xl))
+    }
+    when (openPicker) {
+        SettingsPicker.THEME -> NbRadioSheetPicker(
+            title = stringResource(R.string.settings_theme_row),
+            options = listOf(
+                RadioOption(BridgeSettings.THEME_SYSTEM, stringResource(R.string.settings_theme_system)),
+                RadioOption(BridgeSettings.THEME_LIGHT, stringResource(R.string.settings_theme_light)),
+                RadioOption(BridgeSettings.THEME_DARK, stringResource(R.string.settings_theme_dark)),
+            ),
+            selected = settings.theme,
+            onSelect = { next -> scope.launch { app.container.settings.setTheme(next) } },
+            onDismiss = { openPicker = null },
+        )
+        SettingsPicker.RETENTION -> NbRadioSheetPicker(
+            title = stringResource(R.string.settings_retention_row),
+            options = listOf(1, 7, 30).map { days ->
+                RadioOption(days, stringResource(R.string.settings_days, days))
+            },
+            selected = settings.bodyRetentionDays,
+            onSelect = { next -> scope.launch { app.container.settings.setBodyRetentionDays(next) } },
+            onDismiss = { openPicker = null },
+        )
+        SettingsPicker.RETRIES -> NbRadioSheetPicker(
+            title = stringResource(R.string.settings_retry_row),
+            options = listOf(3, 5, 7, 9).map { count ->
+                RadioOption(count, stringResource(R.string.settings_retry_value, count))
+            },
+            selected = settings.maxAttempts,
+            onSelect = { next -> scope.launch { app.container.settings.setMaxAttempts(next) } },
+            onDismiss = { openPicker = null },
+        )
+        null -> Unit
     }
 }
 
 @Composable
 private fun themeLabel(theme: String): String = when (theme) {
     BridgeSettings.THEME_LIGHT -> stringResource(R.string.settings_theme_light)
-    BridgeSettings.THEME_SYSTEM -> stringResource(R.string.settings_theme_system)
-    else -> stringResource(R.string.settings_theme_dark)
+    BridgeSettings.THEME_DARK -> stringResource(R.string.settings_theme_dark)
+    else -> stringResource(R.string.settings_theme_system)
 }
 
 @Composable
@@ -1312,7 +1414,7 @@ fun DiagnosticsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit = {}) {
     var oldest by remember { mutableStateOf<Long?>(null) }
     var lastEvent by remember { mutableStateOf<Long?>(null) }
     var copied by remember { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(pending) {
+    LaunchedEffect(pending) {
         oldest = app.container.db.dao().oldestQueuedAt()
         lastEvent = app.container.db.dao().latestEventAt()
     }
@@ -1320,28 +1422,36 @@ fun DiagnosticsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit = {}) {
     val battery = batteryFree(context)
     val online = remember { online(context) }
     Column(
-        Modifier.fillMaxSize().background(colors.paper).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+        Modifier
+            .fillMaxSize()
+            .background(colors.paper)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = NbSpacing.screenHorizontal),
     ) {
-        BackLink(onBack)
-        Text(stringResource(R.string.diag_title), style = MaterialTheme.typography.titleLarge, color = colors.ink)
-        Spacer(Modifier.height(20.dp))
+        NbTopBar(title = stringResource(R.string.diag_title), onBack = onBack)
+        Spacer(Modifier.height(NbSpacing.sm))
         DiagLine(stringResource(R.string.diag_access), if (access) stringResource(R.string.diag_ok) else stringResource(R.string.diag_access_bad), access) { openListenerSettings(context) }
+        NbDivider()
         DiagLine(stringResource(R.string.diag_listener), if (settings.listenerConnected) stringResource(R.string.diag_ok) else stringResource(R.string.diag_access_bad), settings.listenerConnected) { openListenerSettings(context) }
+        NbDivider()
         DiagLine(stringResource(R.string.diag_battery), if (battery) stringResource(R.string.diag_ok) else stringResource(R.string.diag_battery_bad), battery) { openBattery(context) }
+        NbDivider()
         DiagLine(stringResource(R.string.diag_network), if (online) stringResource(R.string.diag_online) else stringResource(R.string.diag_offline), online) {
             runCatching {
                 context.startActivity(Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         }
+        NbDivider()
         val queueText = oldest?.let { stringResource(R.string.diag_queue_age, relativeTime(it)) } ?: stringResource(R.string.diag_queue_empty)
         DiagLine(stringResource(R.string.diag_queue), "$pending  $queueText", pending < 100) { onOpen(Screen.Activity) }
+        NbDivider()
         val lastText = lastEvent?.let { relativeTime(it) } ?: stringResource(R.string.diag_none)
         DiagLine(stringResource(R.string.diag_last), lastText, true) { onOpen(Screen.Activity) }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(NbSpacing.lg))
         Text(stringResource(R.string.diag_types), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(NbSpacing.md))
         Text(stringResource(R.string.diag_force_stop), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(NbSpacing.lg))
         NbButton(stringResource(R.string.diag_copy)) {
             val text = buildString {
                 appendLine("access=$access")
@@ -1356,18 +1466,24 @@ fun DiagnosticsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit = {}) {
             copied = true
         }
         if (copied) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(NbSpacing.sm))
             Text(stringResource(R.string.diag_copied), color = colors.ink, style = MaterialTheme.typography.bodyLarge)
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(NbSpacing.xl))
     }
 }
 
 @Composable
 private fun DiagLine(label: String, value: String, ok: Boolean, onClick: () -> Unit) {
     val colors = LocalNbColors.current
-    Column(Modifier.clickable(onClick = onClick).padding(vertical = 8.dp)) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .padding(vertical = NbSpacing.md),
+    ) {
         Text(label, color = colors.ink3, style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(2.dp))
         Text(value, color = if (ok) colors.ink else colors.danger, style = MaterialTheme.typography.bodyLarge)
     }
 }
@@ -1380,17 +1496,21 @@ fun LicenseScreen(onBack: () -> Unit) {
         runCatching { context.assets.open("licenses/OFL-Pretendard.txt").bufferedReader().readText() }.getOrDefault("")
     }
     Column(
-        Modifier.fillMaxSize().background(colors.paper).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+        Modifier
+            .fillMaxSize()
+            .background(colors.paper)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = NbSpacing.screenHorizontal),
     ) {
-        BackLink(onBack)
+        NbTopBar(title = stringResource(R.string.settings_about), onBack = onBack)
         Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, color = colors.ink)
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(NbSpacing.sm))
         Text(stringResource(R.string.settings_version, BuildConfig.VERSION_NAME), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(NbSpacing.sm))
         Text(stringResource(R.string.settings_font), color = colors.ink, style = MaterialTheme.typography.bodyLarge)
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(NbSpacing.lg))
         Text(license, color = colors.ink2, style = MaterialTheme.typography.labelSmall)
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(NbSpacing.xl))
     }
 }
 
