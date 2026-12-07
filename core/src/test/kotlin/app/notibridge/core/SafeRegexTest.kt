@@ -14,29 +14,34 @@ class SafeRegexTest {
     }
 
     @Test
-    fun catastrophicPatternAbortsOnCallerThreadWithoutLeakingThreads() {
-        val input = "a".repeat(40) + "!"
-        val pattern = "(a|aa){1,40}b"
+    fun catastrophicPatternsFinishInLinearTimeOnRe2jWithoutBacktracking() {
+        val longInput = "a".repeat(3_500) + "!"
+        val patterns = listOf("(a|aa){1,40}b", "(a+)+$", "([a-z]+)+b")
         val beforeThreads = Thread.getAllStackTraces().keys.count { it.name.contains("notibridge-regex") }
         assertEquals(0, beforeThreads)
 
         val started = System.nanoTime()
-        repeat(5) {
-            val outcome = SafeRegex.test(pattern, input, caseSensitive = true)
-            assertEquals(SafeRegex.RegexOutcome.GAVE_UP, outcome)
+        for (pattern in patterns) {
+            repeat(5) {
+                val outcome = SafeRegex.test(pattern, longInput, caseSensitive = true)
+                assertEquals("Pattern $pattern should not match", SafeRegex.RegexOutcome.NO, outcome)
+            }
         }
         val elapsedMs = (System.nanoTime() - started) / 1_000_000
 
         val afterThreads = Thread.getAllStackTraces().keys.count { it.name.contains("notibridge-regex") }
         assertEquals(0, afterThreads)
-        assertTrue("Expected bounded abort across 5 runs, took ${elapsedMs}ms", elapsedMs < 2_000)
+        assertTrue("Expected linear-time completion across 15 runs, took ${elapsedMs}ms", elapsedMs < 1_000)
     }
 
     @Test
-    fun catastrophicReplaceReturnsClippedInputWithoutLeakingThreads() {
-        val input = "a".repeat(40) + "!"
+    fun catastrophicReplaceFinishesQuicklyAndPreservesInputOnNoMatch() {
+        val input = "a".repeat(2_000) + "!"
+        val started = System.nanoTime()
         val result = SafeRegex.replace("(a|aa){1,40}b", input, "X")
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
         assertEquals(input, result)
+        assertTrue("Expected fast linear replace, took ${elapsedMs}ms", elapsedMs < 500)
         assertEquals(0, Thread.getAllStackTraces().keys.count { it.name.contains("notibridge-regex") })
     }
 
@@ -57,7 +62,7 @@ class SafeRegexTest {
     }
 
     @Test
-    fun validateRejectsLongInvalidAndNestedQuantifierPatterns() {
+    fun validateRejectsLongInvalidUnsupportedAndNestedQuantifierPatterns() {
         assertNull(SafeRegex.validate("delivery|parcel"))
         assertNull(SafeRegex.validate("[a+]+"))
         assertNull(SafeRegex.validate("(foo|bar)+"))
@@ -65,9 +70,15 @@ class SafeRegexTest {
 
         assertEquals("too_long", SafeRegex.validate("a".repeat(SafeRegex.MAX_PATTERN_LENGTH + 1)))
         assertEquals("syntax", SafeRegex.validate("("))
+        assertEquals("unsupported_syntax", SafeRegex.validate("(?=foo)bar"))
+        assertEquals("unsupported_syntax", SafeRegex.validate("(?!ad).*"))
+        assertEquals("unsupported_syntax", SafeRegex.validate("(?<=code:)\\d+"))
+        assertEquals("unsupported_syntax", SafeRegex.validate("(foo)\\1"))
         assertEquals("nested_quantifier", SafeRegex.validate("(a+)+"))
+        assertEquals("nested_quantifier", SafeRegex.validate("(a+)+$"))
         assertEquals("nested_quantifier", SafeRegex.validate("([a-z]*)*"))
         assertEquals("nested_quantifier", SafeRegex.validate("(a{2,})+"))
+        assertEquals("nested_quantifier", SafeRegex.validate("a{1,500}"))
         assertNotNull(SafeRegex.validate("((a+)){2,}"))
     }
 }

@@ -1,19 +1,20 @@
 package app.notibridge.core
 
+import com.google.re2j.Matcher
+import com.google.re2j.Pattern
+import com.google.re2j.PatternSyntaxException
 import java.util.LinkedHashMap
-import java.util.regex.Pattern
-import java.util.regex.PatternSyntaxException
 
 /**
- * Runs a regex against a truncated input on the caller thread, using a deadline-checking
- * [CharSequence] wrapper so runaway backtracking aborts immediately without spawning threads.
+ * Runs user regexes on RE2J's linear-time NFA engine (identical behavior on JVM and Android ART,
+ * with zero reliance on java.util.regex / ICU or CharSequence.charAt() callbacks).
  * Compiled [Pattern] instances are cached in a bounded LRU cache.
  */
 object SafeRegex {
     const val MAX_INPUT = 4_000
     const val MAX_PATTERN_LENGTH = 512
     const val MAX_CACHE_SIZE = 128
-    const val TIMEOUT_MS = 50L
+    const val MAX_REPEAT_COUNT = 200
 
     enum class RegexOutcome { YES, NO, GAVE_UP }
 
@@ -24,31 +25,6 @@ object SafeRegex {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, Pattern>?): Boolean {
             return size > MAX_CACHE_SIZE
         }
-    }
-
-    private class RegexTimeoutException : RuntimeException(null, null, false, false)
-
-    private class BoundedCharSequence(
-        private val inner: CharSequence,
-        private val deadlineNanos: Long,
-    ) : CharSequence {
-        private var checks = 0
-
-        override val length: Int get() = inner.length
-
-        override fun get(index: Int): Char {
-            if ((++checks and 0x3F) == 0 && System.nanoTime() > deadlineNanos) {
-                throw RegexTimeoutException()
-            }
-            return inner[index]
-        }
-
-        override fun subSequence(startIndex: Int, endIndex: Int): CharSequence {
-            if (System.nanoTime() > deadlineNanos) throw RegexTimeoutException()
-            return BoundedCharSequence(inner.subSequence(startIndex, endIndex), deadlineNanos)
-        }
-
-        override fun toString(): String = inner.toString()
     }
 
     /** Clips [text] to at most [maxLength] UTF-16 code units without splitting a surrogate pair. */
@@ -65,11 +41,8 @@ object SafeRegex {
     fun test(pattern: String, input: String, caseSensitive: Boolean): RegexOutcome {
         val compiled = compileOrNull(pattern, caseSensitive) ?: return RegexOutcome.GAVE_UP
         val clipped = clipSafely(input, MAX_INPUT)
-        val bounded = BoundedCharSequence(clipped, System.nanoTime() + TIMEOUT_MS * 1_000_000L)
         return try {
-            if (compiled.matcher(bounded).find()) RegexOutcome.YES else RegexOutcome.NO
-        } catch (_: RegexTimeoutException) {
-            RegexOutcome.GAVE_UP
+            if (compiled.matcher(clipped).find()) RegexOutcome.YES else RegexOutcome.NO
         } catch (_: Throwable) {
             RegexOutcome.GAVE_UP
         }
@@ -78,30 +51,119 @@ object SafeRegex {
     fun replace(pattern: String, input: String, replacement: String): String {
         val clipped = clipSafely(input, MAX_INPUT)
         val compiled = compileOrNull(pattern, caseSensitive = true) ?: return clipped
-        val bounded = BoundedCharSequence(clipped, System.nanoTime() + TIMEOUT_MS * 1_000_000L)
         return try {
-            compiled.matcher(bounded).replaceAll(replacement)
-        } catch (_: RegexTimeoutException) {
-            clipped
+            compiled.matcher(clipped).replaceAll(replacement)
+        } catch (_: IllegalArgumentException) {
+            runCatching { compiled.matcher(clipped).replaceAll(Matcher.quoteReplacement(replacement)) }
+                .getOrDefault(clipped)
+        } catch (_: IndexOutOfBoundsException) {
+            runCatching { compiled.matcher(clipped).replaceAll(Matcher.quoteReplacement(replacement)) }
+                .getOrDefault(clipped)
         } catch (_: Throwable) {
             clipped
         }
     }
 
     /**
-     * Validates a user-authored regex pattern before saving.
-     * Returns null when valid, or an error reason when too long, syntactically invalid,
-     * or containing nested quantifiers that risk catastrophic backtracking.
+     * Validates a user-authored regex pattern before saving or importing.
+     * Returns null when valid and safe for RE2J, or an error code:
+     * - "too_long": exceeds [MAX_PATTERN_LENGTH]
+     * - "unsupported_syntax": uses lookaround or backreferences unsupported by RE2 linear engine
+     * - "nested_quantifier": contains nested quantifiers or oversized repeat bounds
+     * - "syntax": invalid RE2 syntax
      */
     fun validate(pattern: String): String? {
         if (pattern.length > MAX_PATTERN_LENGTH) return "too_long"
+        if (hasUnsupportedRe2Syntax(pattern)) return "unsupported_syntax"
         if (hasNestedQuantifier(pattern)) return "nested_quantifier"
+        if (exceedsRepeatBound(pattern)) return "nested_quantifier"
         return try {
             Pattern.compile(pattern)
             null
         } catch (_: PatternSyntaxException) {
             "syntax"
+        } catch (_: Throwable) {
+            "syntax"
         }
+    }
+
+    internal fun hasUnsupportedRe2Syntax(pattern: String): Boolean {
+        var inCharClass = false
+        var escaped = false
+        var i = 0
+        while (i < pattern.length) {
+            val ch = pattern[i]
+            if (escaped) {
+                if (!inCharClass && ch in '1'..'9') return true
+                escaped = false
+                i++
+                continue
+            }
+            if (ch == '\\') {
+                escaped = true
+                i++
+                continue
+            }
+            if (inCharClass) {
+                if (ch == ']') inCharClass = false
+                i++
+                continue
+            }
+            if (ch == '[') {
+                inCharClass = true
+                i++
+                continue
+            }
+            if (ch == '(' && i + 2 < pattern.length && pattern[i + 1] == '?') {
+                val next = pattern[i + 2]
+                if (next == '=' || next == '!') return true
+                if (next == '<' && i + 3 < pattern.length && (pattern[i + 3] == '=' || pattern[i + 3] == '!')) {
+                    return true
+                }
+            }
+            i++
+        }
+        return false
+    }
+
+    internal fun exceedsRepeatBound(pattern: String): Boolean {
+        var inCharClass = false
+        var escaped = false
+        var i = 0
+        while (i < pattern.length) {
+            val ch = pattern[i]
+            if (escaped) {
+                escaped = false
+                i++
+                continue
+            }
+            if (ch == '\\') {
+                escaped = true
+                i++
+                continue
+            }
+            if (inCharClass) {
+                if (ch == ']') inCharClass = false
+                i++
+                continue
+            }
+            if (ch == '[') {
+                inCharClass = true
+                i++
+                continue
+            }
+            if (ch == '{') {
+                val end = pattern.indexOf('}', i + 1)
+                if (end != -1) {
+                    val body = pattern.substring(i + 1, end)
+                    val parts = body.split(',')
+                    val nums = parts.mapNotNull { it.trim().takeIf(String::isNotEmpty)?.toIntOrNull() }
+                    if (nums.any { it > MAX_REPEAT_COUNT }) return true
+                }
+            }
+            i++
+        }
+        return false
     }
 
     internal fun hasNestedQuantifier(pattern: String): Boolean {
@@ -185,7 +247,8 @@ object SafeRegex {
 
     private fun compileOrNull(pattern: String, caseSensitive: Boolean): Pattern? {
         if (pattern.length > MAX_PATTERN_LENGTH) return null
-        val flags = if (caseSensitive) 0 else (Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE)
+        if (exceedsRepeatBound(pattern)) return null
+        val flags = if (caseSensitive) 0 else Pattern.CASE_INSENSITIVE
         val key = CacheKey(pattern, flags)
         synchronized(cacheLock) {
             patternCache[key]?.let { return it }
@@ -193,6 +256,8 @@ object SafeRegex {
         val compiled = try {
             Pattern.compile(pattern, flags)
         } catch (_: PatternSyntaxException) {
+            return null
+        } catch (_: Throwable) {
             return null
         }
         synchronized(cacheLock) {

@@ -9,6 +9,7 @@ kotlin {
 
 dependencies {
     implementation(libs.serialization.json)
+    implementation(libs.re2j)
     testImplementation(libs.junit)
     testImplementation(libs.serialization.json)
     testImplementation(libs.sqlite.jdbc)
