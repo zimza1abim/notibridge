@@ -185,6 +185,28 @@ class RuleEngineTest {
         assertTrue(hits.single().truncated)
     }
 
+    @Test
+    fun uncompilableMaskRegexFailsClosedWithoutLeakingPlaintext() {
+        val incoming = kakao.copy(body = "Secret pin:987654 do not share")
+        val ruleWithReplacement = appRule().copy(
+            otpPolicy = OtpPolicy.PASS,
+            masks = listOf(MaskRule("(?<=pin:)\\d+", "[REDACTED]")),
+        )
+        val hit1 = RuleEngine.evaluate(listOf(ruleWithReplacement), incoming, 1_000).single()
+        assertEquals("[REDACTED]", hit1.body)
+        assertTrue(hit1.masked)
+        assertFalse(hit1.body.contains("987654"))
+
+        val ruleWithBlankReplacement = appRule().copy(
+            otpPolicy = OtpPolicy.PASS,
+            masks = listOf(MaskRule("(?<=pin:)\\d+", "")),
+        )
+        val hit2 = RuleEngine.evaluate(listOf(ruleWithBlankReplacement), incoming, 1_000).single()
+        assertEquals(SafeRegex.FAIL_CLOSED_MASK, hit2.body)
+        assertTrue(hit2.masked)
+        assertFalse(hit2.body.contains("987654"))
+    }
+
     private fun appRule(
         id: String = "r",
         priority: Int = 0,

@@ -92,6 +92,7 @@ fun HomeScreen(onOpen: (Screen) -> Unit) {
     val on = settings.captureEnabled
     val missingWebhook = hasMissingWebhook(rules, destinations)
     val noActiveRules = hasEnabledAppsWithoutActiveRules(apps, rules)
+    val incompatibleRules = remember(rules) { findIncompatibleRegexRules(rules) }
     var listenerOn by remember { mutableStateOf(listenerEnabled(context)) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -143,7 +144,7 @@ fun HomeScreen(onOpen: (Screen) -> Unit) {
     } else {
         null
     }
-    val needsDiagnostics = disconnected || deadCount > 0 || showError || missingWebhook || noActiveRules
+    val needsDiagnostics = disconnected || deadCount > 0 || showError || missingWebhook || noActiveRules || incompatibleRules.isNotEmpty()
     HomePane(
         word = word,
         activeHealthy = on && connected && listenerOn && !missingWebhook && !noActiveRules,

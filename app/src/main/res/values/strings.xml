@@ -96,6 +96,7 @@
     <string name="rules_testing">Testing recent notifications…</string>
     <string name="rules_bad_regex">A regex condition or mask is invalid or too complex.</string>
     <string name="rules_unsupported_regex">Lookaround and backreferences are not supported by the safe regex engine.</string>
+    <string name="rules_incompatible_badge">Incompatible regex · edit required</string>
     <string name="rules_test">Test with recent notifications</string>
     <string name="rules_add">Add rule</string>
     <string name="rules_save">Save</string>
@@ -247,6 +248,8 @@
     <string name="diag_missing_webhook">Active rules have no connected webhook.</string>
     <string name="diag_rules">Active rules</string>
     <string name="diag_no_active_rules">Apps are enabled, but 0 rules are active.</string>
+    <string name="diag_regex">Rule regex compatibility</string>
+    <string name="diag_incompatible_regex">%1$d rule(s) use regex syntax unsupported by RE2J. Review and edit them.</string>
 
     <string name="notify_channel">Status</string>
     <string name="notify_auth_title">Key does not match</string>

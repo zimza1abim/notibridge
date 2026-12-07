@@ -81,4 +81,15 @@ class SafeRegexTest {
         assertEquals("nested_quantifier", SafeRegex.validate("a{1,500}"))
         assertNotNull(SafeRegex.validate("((a+)){2,}"))
     }
+
+    @Test
+    fun replaceFailsClosedWhenPatternCannotCompileInRe2j() {
+        val secret = "Secret code:987654 do not share"
+        assertEquals(SafeRegex.ReplaceOutcome.Failed, SafeRegex.replaceStrict("(?<=code:)\\d+", secret, "[SECRET]"))
+        assertEquals("[SECRET]", SafeRegex.replace("(?<=code:)\\d+", secret, "[SECRET]"))
+        assertEquals(SafeRegex.FAIL_CLOSED_MASK, SafeRegex.replace("(?<=code:)\\d+", secret, ""))
+        assertEquals(SafeRegex.FAIL_CLOSED_MASK, SafeRegex.replace("(foo)\\1", secret, ""))
+        assertEquals(SafeRegex.FAIL_CLOSED_MASK, SafeRegex.replace("(", secret, ""))
+        assertEquals("", SafeRegex.replace("(?<=code:)\\d+", "", "[SECRET]"))
+    }
 }

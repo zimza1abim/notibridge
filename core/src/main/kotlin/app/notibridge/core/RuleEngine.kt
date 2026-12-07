@@ -110,10 +110,22 @@ object RuleEngine {
         }
         var truncated = body.length > BODY_LIMIT
         for (mask in rule.masks) {
+            if (mask.regex.isBlank()) continue
             if (body.length > SafeRegex.MAX_INPUT) truncated = true
-            val next = SafeRegex.replace(mask.regex, body, mask.replace)
-            if (next != body) masked = true
-            body = next
+            when (val outcome = SafeRegex.replaceStrict(mask.regex, body, mask.replace)) {
+                is SafeRegex.ReplaceOutcome.Applied -> {
+                    if (outcome.text != body) masked = true
+                    body = outcome.text
+                }
+                SafeRegex.ReplaceOutcome.Failed -> {
+                    if (body.isNotEmpty()) {
+                        body = mask.replace.ifBlank { SafeRegex.FAIL_CLOSED_MASK }
+                        masked = true
+                    }
+                    truncated = false
+                    break
+                }
+            }
         }
         if (!rule.includeBody || forceExcludeBody) {
             body = ""

@@ -15,8 +15,14 @@ object SafeRegex {
     const val MAX_PATTERN_LENGTH = 512
     const val MAX_CACHE_SIZE = 128
     const val MAX_REPEAT_COUNT = 200
+    const val FAIL_CLOSED_MASK = "[MASKED]"
 
     enum class RegexOutcome { YES, NO, GAVE_UP }
+
+    sealed interface ReplaceOutcome {
+        data class Applied(val text: String) : ReplaceOutcome
+        data object Failed : ReplaceOutcome
+    }
 
     private data class CacheKey(val pattern: String, val flags: Int)
 
@@ -48,19 +54,27 @@ object SafeRegex {
         }
     }
 
+    fun replaceStrict(pattern: String, input: String, replacement: String): ReplaceOutcome {
+        val clipped = clipSafely(input, MAX_INPUT)
+        val compiled = compileOrNull(pattern, caseSensitive = true) ?: return ReplaceOutcome.Failed
+        return try {
+            ReplaceOutcome.Applied(compiled.matcher(clipped).replaceAll(replacement))
+        } catch (_: IllegalArgumentException) {
+            runCatching { ReplaceOutcome.Applied(compiled.matcher(clipped).replaceAll(Matcher.quoteReplacement(replacement))) }
+                .getOrDefault(ReplaceOutcome.Failed)
+        } catch (_: IndexOutOfBoundsException) {
+            runCatching { ReplaceOutcome.Applied(compiled.matcher(clipped).replaceAll(Matcher.quoteReplacement(replacement))) }
+                .getOrDefault(ReplaceOutcome.Failed)
+        } catch (_: Throwable) {
+            ReplaceOutcome.Failed
+        }
+    }
+
     fun replace(pattern: String, input: String, replacement: String): String {
         val clipped = clipSafely(input, MAX_INPUT)
-        val compiled = compileOrNull(pattern, caseSensitive = true) ?: return clipped
-        return try {
-            compiled.matcher(clipped).replaceAll(replacement)
-        } catch (_: IllegalArgumentException) {
-            runCatching { compiled.matcher(clipped).replaceAll(Matcher.quoteReplacement(replacement)) }
-                .getOrDefault(clipped)
-        } catch (_: IndexOutOfBoundsException) {
-            runCatching { compiled.matcher(clipped).replaceAll(Matcher.quoteReplacement(replacement)) }
-                .getOrDefault(clipped)
-        } catch (_: Throwable) {
-            clipped
+        return when (val outcome = replaceStrict(pattern, clipped, replacement)) {
+            is ReplaceOutcome.Applied -> outcome.text
+            ReplaceOutcome.Failed -> if (clipped.isEmpty()) "" else replacement.ifBlank { FAIL_CLOSED_MASK }
         }
     }
 

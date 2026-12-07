@@ -280,6 +280,7 @@ fun RulesScreen(onBack: () -> Unit, onEdit: (String?) -> Unit) {
     val app = LocalContext.current.applicationContext as NotiBridgeApp
     val rules by app.container.db.dao().observeRules().collectAsState(emptyList())
     val sorted = remember(rules) { rules.sortedByDescending { it.priority } }
+    val incompatibleById = remember(rules) { findIncompatibleRegexRules(rules) }
     Column(Modifier.fillMaxSize().background(colors.paper).padding(horizontal = NbSpacing.screenHorizontal)) {
         NbTopBar(title = stringResource(R.string.rules_title), onBack = onBack)
         Spacer(Modifier.height(NbSpacing.xs))
@@ -294,15 +295,27 @@ fun RulesScreen(onBack: () -> Unit, onEdit: (String?) -> Unit) {
         } else {
             LazyColumn(Modifier.weight(1f)) {
                 itemsIndexed(sorted, key = { _, rule -> rule.id }) { index, rule ->
-                    Text(
-                        rule.name,
-                        color = if (rule.enabled) colors.ink else colors.ink3,
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier
+                    val hasIncompatibleRegex = incompatibleById.containsKey(rule.id)
+                    Column(
+                        Modifier
                             .fillMaxWidth()
                             .clickable(role = Role.Button, onClickLabel = rule.name) { onEdit(rule.id) }
                             .padding(vertical = NbSpacing.md),
-                    )
+                    ) {
+                        Text(
+                            rule.name,
+                            color = if (rule.enabled) colors.ink else colors.ink3,
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        if (hasIncompatibleRegex) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                stringResource(R.string.rules_incompatible_badge),
+                                color = colors.danger,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
                     if (index != sorted.lastIndex) NbDivider()
                 }
             }
@@ -784,6 +797,16 @@ internal fun validateRuleRegexes(groups: List<List<Condition>>, masks: List<Mask
 
 internal fun validateRuleRegexes(rule: Rule): String? =
     validateRuleRegexes(rule.match.any.map { it.all }, rule.masks)
+
+internal fun findIncompatibleRegexRules(rules: List<RuleEntity>): Map<String, String> {
+    val out = LinkedHashMap<String, String>()
+    for (entity in rules) {
+        val core = entity.toCoreOrNull(CoreJson) ?: continue
+        val err = validateRuleRegexes(core)
+        if (err != null) out[entity.id] = err
+    }
+    return out
+}
 
 @Composable
 fun DestinationsScreen(onBack: () -> Unit, onEdit: (String?) -> Unit) {
@@ -1535,6 +1558,7 @@ fun DiagnosticsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit = {}) {
     val online = remember { online(context) }
     val missingWebhook = hasMissingWebhook(rules, destinations)
     val noActiveRules = hasEnabledAppsWithoutActiveRules(apps, rules)
+    val incompatibleRules = remember(rules) { findIncompatibleRegexRules(rules) }
     Column(
         Modifier
             .fillMaxSize()
@@ -1577,6 +1601,14 @@ fun DiagnosticsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit = {}) {
                 false,
             ) { onOpen(Screen.Rules) }
         }
+        if (incompatibleRules.isNotEmpty()) {
+            NbDivider()
+            DiagLine(
+                stringResource(R.string.diag_regex),
+                stringResource(R.string.diag_incompatible_regex, incompatibleRules.size),
+                false,
+            ) { onOpen(Screen.Rules) }
+        }
         Spacer(Modifier.height(NbSpacing.lg))
         Text(stringResource(R.string.diag_types), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
         Spacer(Modifier.height(NbSpacing.md))
@@ -1592,6 +1624,7 @@ fun DiagnosticsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit = {}) {
                 appendLine("enabledApps=${apps.count { it.enabled }}")
                 appendLine("activeRules=${rules.count { it.enabled }}")
                 appendLine("missingWebhook=$missingWebhook")
+                appendLine("incompatibleRegexRules=${incompatibleRules.size}")
                 appendLine("sdk=${Build.VERSION.SDK_INT}")
             }
             val clipboard = context.getSystemService(ClipboardManager::class.java)

@@ -96,6 +96,7 @@
     <string name="rules_testing">최근 알림으로 테스트 중…</string>
     <string name="rules_bad_regex">조건 또는 마스킹 정규식 문법이 잘못되었거나 너무 복잡합니다.</string>
     <string name="rules_unsupported_regex">전방·후방 탐색과 역참조 문법은 안전한 정규식 엔진에서 지원하지 않아요.</string>
+    <string name="rules_incompatible_badge">호환 불가 정규식 · 수정 필요</string>
     <string name="rules_test">최근 알림으로 테스트</string>
     <string name="rules_add">규칙 추가</string>
     <string name="rules_save">저장</string>
@@ -247,6 +248,8 @@
     <string name="diag_missing_webhook">활성 규칙에 연결된 웹훅이 없어요.</string>
     <string name="diag_rules">활성 규칙</string>
     <string name="diag_no_active_rules">켜진 앱은 있지만 활성 규칙이 0개예요.</string>
+    <string name="diag_regex">규칙 정규식 호환성</string>
+    <string name="diag_incompatible_regex">호환 불가 정규식이 있는 규칙이 %1$d개예요. 규칙 목록에서 수정해 주세요.</string>
 
     <string name="notify_channel">상태 알림</string>
     <string name="notify_auth_title">웹훅 키가 일치하지 않아요</string>

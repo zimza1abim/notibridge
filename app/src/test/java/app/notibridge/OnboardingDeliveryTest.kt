@@ -12,6 +12,7 @@ import app.notibridge.storage.AppSelectionEntity
 import app.notibridge.storage.DestinationEntity
 import app.notibridge.storage.RuleEntity
 import app.notibridge.ui.InstalledApp
+import app.notibridge.ui.findIncompatibleRegexRules
 import app.notibridge.ui.hasMissingWebhook
 import app.notibridge.ui.saveDestination
 import app.notibridge.ui.toggleApp
@@ -282,6 +283,64 @@ class OnboardingDeliveryTest {
         assertEquals("POST", request.method)
         assertEquals("/resumed", request.path)
         assertTrue(request.body.readUtf8().contains("Resumed after re-add"))
+    }
+
+    @Test
+    fun legacyLookbehindMaskRuleInDbFailsClosedAndIsFlaggedAsIncompatible() = runBlocking {
+        val dao = app.container.db.dao()
+        dao.upsertApp(AppSelectionEntity("com.example.bank", "Bank", enabled = true, role = "APP", addedAt = 1_000L))
+        dao.upsertDestination(
+            DestinationEntity(
+                id = "dest-bank",
+                name = "Bank Hook",
+                url = server.url("/bank").toString(),
+                method = "POST",
+                enabled = true,
+                preset = "manual",
+                timeoutMs = 5_000,
+                hmacEnabled = false,
+                hmacSecretCipher = null,
+                pausedReason = null,
+                cooldownSec = 0,
+                hourlyCap = 60,
+                template = null,
+            ),
+        )
+        // Simulate a pre-upgrade rule already stored in Room DB with a lookbehind masking regex.
+        dao.upsertRule(
+            RuleEntity(
+                id = "rule-legacy-lookbehind",
+                name = "Legacy Mask",
+                enabled = true,
+                priority = 10,
+                scopeKind = "app",
+                scopePackages = """["com.example.bank"]""",
+                matchJson = CoreJson.encodeToString(MatchExpr.serializer(), MatchExpr()),
+                otpPolicy = "pass",
+                maskJson = """[{"regex":"(?<=account:)\\d+","replace":"[MASKED]"}]""",
+                includeBody = true,
+                cooldownSec = 0,
+                batchWindowSec = 0,
+                destinationId = "dest-bank",
+                stopOnMatch = true,
+            ),
+        )
+
+        val incompatible = findIncompatibleRegexRules(dao.rules())
+        assertEquals("unsupported_syntax", incompatible["rule-legacy-lookbehind"])
+
+        app.container.settings.setCaptureEnabled(true)
+        val listener = Robolectric.buildService(NotifListener::class.java).create().get()
+        listener.onNotificationPosted(
+            notification("com.example.bank", "k-bank", "Transfer account:1234567890 confirmed", System.currentTimeMillis()),
+        )
+        listener.awaitIdle()
+
+        assertEquals(1, server.requestCount)
+        val payload = server.takeRequest().body.readUtf8()
+        assertFalse("Original plaintext must never be sent on RE2J mask compile failure", payload.contains("1234567890"))
+        assertFalse("Original plaintext must never be sent on RE2J mask compile failure", payload.contains("Transfer account:"))
+        assertTrue("Fail-closed mask marker must be sent", payload.contains("[MASKED]"))
     }
 
     private fun notification(pkg: String, key: String, text: String, postedAt: Long): StatusBarNotification {

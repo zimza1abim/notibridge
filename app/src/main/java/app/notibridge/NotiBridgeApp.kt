@@ -21,6 +21,7 @@ import app.notibridge.storage.AppDb
 import app.notibridge.storage.SecretBox
 import app.notibridge.storage.SettingsStore
 import app.notibridge.storage.defaultSecretBox
+import app.notibridge.ui.findIncompatibleRegexRules
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -144,6 +145,14 @@ open class NotiBridgeApp : Application(), Configuration.Provider {
                         } catch (_: Exception) {
                             scheduler.enqueue(0L)
                         }
+                    }
+                }
+            }
+            scope.launch {
+                runCatching {
+                    val invalid = findIncompatibleRegexRules(db.dao().rules())
+                    if (invalid.isNotEmpty()) {
+                        Log.w("NotiBridge", "Found ${invalid.size} rule(s) with RE2J-incompatible regex: ${invalid.entries.joinToString()}")
                     }
                 }
             }
