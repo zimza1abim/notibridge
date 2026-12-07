@@ -1,10 +1,46 @@
-# NotiBridge P1 안정성·필수·자원 최적화 (3차) 내역 및 검증
+# NotiBridge P1 안정성·자원 최적화 (3차) 내역 및 검증
 
 - 기준 커밋: `47ff8f8` (2차 UI/UX 개혁 완료) 위 `feat/notibridge` 브랜치 로컬 커밋
-- 근거 문서: `docs/REVIEW-2026-12-07.md` P1 절 중 안정성·데이터 무결성·자원 최적화 28개 항목 (범위 외 기능/정책/의존성 업그레이드 제외)
+- 목적: **같은 일을 하면서 발열·메모리·배터리 소모를 실질적으로 줄이고**, 크래시·데이터 유실·중복 전송을 제거한다 (`docs/REVIEW-2026-12-07.md` P1 절 + 추가 자원 절감 지시).
 - 신규 상주 자원 추가: **신규 스레드 0개 · 신규 타이머 0개 · 신규 워커 0개**
 
-## 커밋 목록 (시간순)
+## 자원 절감 요약 표 (필수 기준: 전 항목 증가 없음)
+
+| 자원 | 지표 | 변경 전 (`47ff8f8`) | 변경 후 (`HEAD`) | 근거(파일:줄) |
+|---|---|---|---|---|
+| 스레드/타이머 | 생성 지점 수 | 전용 스레드풀 1(`Executors.newSingleThreadExecutor`), 앱 스코프 1(`CoroutineScope(IO)`), OkHttp 기본 디스패처(`maxRequests=64`), UI 상대시각 루프 2(`30s` 주기), 타이머/Handler 0 | 전용 스레드풀 1(동일), 앱 스코프 1(동일, 1차 즉시 전송 재사용), OkHttp 디스패처 상한 축소(`maxRequests=16, perHost=4`), UI 상대시각 루프 2(`60s` 주기, 화면 표시 중에만), 타이머/Handler 0 (**신규 생성 0**) | `NotifListener.kt:19`, `NotiBridgeApp.kt:98-109,135`, `Deliverer.kt:121,476`, `PrimaryScreens.kt:95,274` |
+| 배터리 | 앱이 깨어나는 경로 수 / 주기 | 경로 4개: ① `NotifListener` OS 콜백(진행형·진행률·onlyAlertOnce 포함 전량 처리) ② `WatchdogWorker` **15분**(96회/일) ③ `MaintenanceWorker` **24시간**(제약 없음) ④ `DeliveryWorker` 알림마다 매번 WorkManager 기상 | 경로 4개(신규 경로 0): ① `NotifListener` 진행형/상시/진행률/중복 초기 차단 ② `WatchdogWorker` **60분**(24회/일, **-75%**) ③ `MaintenanceWorker` **24시간 + `requiresBatteryNotLow=true`** ④ `DeliveryWorker` 리스너 1차 즉시 전송 성공 시 WorkManager 기상 0(실패·재시도만 기상) — 코드상 기상 대폭 감소, 실측 필요 | `NotiBridgeApp.kt:58-76,89-90,135`, `NotifListener.kt:60-71`, `Normalizer.kt:skipReason`, `Workers.kt:63-134` |
+| 네트워크 | 알림 1건당 요청 수(최악) | 진행률/상시 알림 갱신마다 전송 + 3xx 리다이렉트·연결오류 자동 재시도(`retryOnConnectionFailure=true`) + 10분 초과 `SENDING` 잔류 중복 전송 + 재연결 시 `activeNotifications` 전량 전송 | 진행형·상시·본인발신·중복·재연결 과거분 **0건**, 3xx 즉시 `DEAD`(1회 종료), `retryOnConnectionFailure=false`, 실행 예산(8분/15초)으로 중복 전송 차단, 시간당 상한 이중 집계 제거 — 정상 매칭 규칙당 1회 | `NotifListener.kt:22-39,163-180`, `Webhook.kt:141-143,158-174`, `NotiBridgeApp.kt:105-110`, `Deliverer.kt:87-170` |
+| 메모리 | 건당 피크 할당(추정 근거) | 응답 본문 `body.string()` 무제한(수 MB~OOM 위험) + 알림 원본 문자열/메시지 배열 무제한 + `RecentRing`(200건) 본문 무제한 + 활동 목록 200건 전체 본문(최대 ~1.6 MB) 복호화 유지 | 응답 읽기 **1 KiB**(`peekBody(1024)` / 스니펫 200자) + 알림 추출 문자열 **4,100자**·메시지 **50건**·`textLines` **32줄** 상한 + `RecentRing` 200건×본문 **1,024자**(최대 ~0.5 MB) + 활동 목록 200건×**240자**(최대 ~96 KB) — 코드상 상한 확정, 실측 필요 | `Webhook.kt:160,207`, `NotifListener.kt:119-121,146-210`, `Pipeline.kt:44-63`, `PrimaryScreens.kt:539,553` |
+| DB | 알림 1건당 스캔 행·쿼리 수 | `lastRuleMatch` 서브쿼리 풀스캔 × (메시지 수 × 규칙 수 = N×M회) + `event`/`delivery`/`conversation_watermark` 영구 누적(스캔 행 무한 증가) + 워터마크·이벤트 분리 트랜잭션(fsync 다회) + 매 암복호화 Keystore IPC | `delivery(ruleId, status)` 복합 인덱스 + `lastRuleMatches()` 일괄 조회(**쿨다운 규칙 없으면 0회, 있으면 알림당 1회**) + `MaintenanceWorker` 30일 보존 정리(`pruneOldEvents`/`pruneOldWatermarks`) + `commitCapture` 단일 트랜잭션 + Keystore 키 캐시(IPC 1회) + 앱 라벨 캐시(PM IPC 1회) | `Db.kt:125,219-236,516-556`, `Pipeline.kt:137-140,247`, `Workers.kt:126-132`, `SecretBox.kt:39,85-93`, `NotifListener.kt:124-142` |
+
+---
+
+## 관점별 자원 절감 분석
+
+### 1. 배터리 (Doze 기상 경로 전수 점검)
+Doze·화면 꺼짐 상태에서 앱이 깨어나는 경로는 아래 4개가 전부이며, 신규 기상 경로는 추가하지 않았다.
+1. **`NotifListener` (OS 알림 바인딩 콜백)**: 진행형(`FLAG_ONGOING_EVENT`), 포그라운드 서비스(`FLAG_FOREGROUND_SERVICE`), 진행률(`EXTRA_PROGRESS_*`), `FLAG_ONLY_ALERT_ONCE` 갱신, 본인 발신 메시지를 초입에서 탈락시켜 암호화·DB 쓰기·네트워크 진입 자체를 막음.
+2. **`WatchdogWorker` (주기적 WorkManager)**: 주기를 **15분 → 60분**으로 늘려 일일 기상 횟수를 **96회 → 24회(-75%)**로 절감(`NotiBridgeApp.kt:59,89`, `ExistingPeriodicWorkPolicy.UPDATE`). 또한 첫 미바인딩 관측 시 불필요한 컴포넌트 토글을 하지 않고 2분 유예(`REBIND_TOGGLE_GRACE_MS`)를 두어 정상 바인딩 재기동을 방지(`Workers.kt:80-106`).
+3. **`MaintenanceWorker` (일일 WorkManager)**: 기존 24시간 주기를 유지하되 `Constraints.Builder().setRequiresBatteryNotLow(true)`를 추가해 저배터리 상태에서 DB 정리가 깨어나지 않도록 제한(`NotiBridgeApp.kt:61-67`).
+4. **`DeliveryWorker` (일회성 WorkManager)**: 프로세스가 깨어있는 알림 수신 직후 기존 IO 스코프에서 1차 전송을 즉시 시도(`IMMEDIATE_RUN_BUDGET_MS = 15s`, `NotiBridgeApp.kt:135-148`)하고, 성공 시 WorkManager job 등록·기상 자체를 생략. 실패·재시도·드레인 중복 시에만 기존 `DeliveryWorker`로 합류.
+
+### 2. 메모리 (건당 피크 할당 상한)
+- **HTTP 응답 본문**: `WebhookClient.parseResponse`에서 `response.peekBody(1024L)`로 **최대 1 KiB**만 읽고 스니펫을 200자로 제한(`Webhook.kt:160,207`). 에러 페이지·대용량 응답의 OOM 경로 제거.
+- **알림 추출 경계**: `NotifListener.toRaw`에서 문자열 최대 `4,100자`(4,000자 초과 시 `truncated=true` 판정 유지), `title`/`ticker` `512자`, `messages` 최근 `50건`, `textLines` `32줄`로 상한 고정(`NotifListener.kt:119-121,146-210`).
+- **최근 알림 링 버퍼(`RecentRing`)**: 200건 유지하면서 건당 본문 `1,024자`, 제목·발신자 `256자`로 절단해 상주 힙 상한을 ~0.5 MB 이하로 고정(`Pipeline.kt:44-63`).
+- **활동 목록 UI**: 200건 목록 표시용 `TimelineRow.body`는 2줄 미리보기에 맞춰 `240자`로 절단(`PrimaryScreens.kt:539,553`). 상세 화면(`ActivityDetailScreen`) 진입 시에만 전체 본문을 복호화.
+
+### 3. 발열 (CPU·IPC·DB 스캔 절감)
+- **DB 풀스캔 제거**: `delivery(ruleId, status)` 복합 인덱스(`MIGRATION_2_3`) + `lastRuleMatches()` 일괄 조회로 알림당 규칙 수×메시지 수 풀스캔을 0~1회 인덱스 조회로 축소(`Db.kt:125,536-556`, `Pipeline.kt:137-140`).
+- **트랜잭션 통합**: `commitCapture`·`saveDestinationAtomically`로 SQLite 트랜잭션/fsync 횟수 절감(`Db.kt:219-256`).
+- **반복 Binder IPC 제거**: `AndroidKeystoreSecretBox` 키 캐시(`SecretBox.kt:39,85-93`)로 매 암·복호화 Keystore IPC를 최초 1회로 축소, `NotifListener.resolveAppLabel` 캐시(상한 256개, `NotifListener.kt:124-142`)로 매 알림 `PackageManager` IPC 제거.
+- **정규식/HTTP 동시성 상한**: `SafeRegex` 입력 4,000자·50ms 중단 상한 유지, `OkHttpClient` 디스패처 `maxRequests=16`/`perHost=4` 및 `ConnectionPool(5, 5m)` 적용(`NotiBridgeApp.kt:100-109`), `Deliverer` 웹훅 동시성 `Semaphore(4)` 제한(`Deliverer.kt:121,476`).
+- **포그라운드 UI 틱 절반 절감**: `HomeScreen`/`ActivityScreen` 상대시각 갱신 주기를 `30s → 60s`로 조정(표시 단위 1분과 일치, `PrimaryScreens.kt:95,274`).
+
+---
+
+## 커밋 목록 (시간순, `47ff8f8` 위 로컬 10건)
 
 | 커밋 | 영역 | 요약 |
 | --- | --- | --- |
@@ -16,58 +52,60 @@
 | `da4378e` | C (저장소/DB) | DB 보존 정리, 규칙 매칭 인덱스·일괄 조회, 원자 트랜잭션, 키 캐시 및 재전송 가드 |
 | `dc8e390` | C (테스트) | DB 정리·트랜잭션·키 캐시·재전송 가드 회귀 테스트 추가 |
 | `978801a` | D (Import/Export) | Export URL 평문 포함 경고 및 Import 실패·웹훅 불일치 안내 |
+| `a627a68` | 문서 | P1 안정성·자원 최적화(3차) 초안 정리 |
+| `f162804` | 자원 최적화 | 주기 워커 절전(60분·배터리 제약)·OkHttp 풀 상한·알림/목록 메모리 상한 및 앱 라벨 캐시 |
 
 ---
 
-## 항목별 변경 내역 및 자원 영향
+## 28개 항목별 변경 내역 및 테스트
 
 ### A. 캡처 안정성 (11건)
 
-| 번호 | 리뷰 ID | 변경 내용 | 검증 테스트 | 자원 영향 |
-| --- | --- | --- | --- | --- |
-| 1 | 2-1.1 | `NotifListener` + `Normalizer.skipReason`에서 `FLAG_ONGOING_EVENT`, `FLAG_FOREGROUND_SERVICE`, 진행률(`EXTRA_PROGRESS_MAX > 0`/`EXTRA_PROGRESS_INDETERMINATE`), 기존 관측 알림의 `FLAG_ONLY_ALERT_ONCE` 갱신을 제외 | `NormalizerP1Test`, `CaptureStabilityTest` | 불필요한 파이프라인·암호화·HTTP 폭주 차단 (발열·배터리 절감 핵심) |
-| 2 | 2-1.2 | `Dedupe.contentHash`/`exactKey` 도입. 대화형은 타임스탬프 워터마크, 비대화형은 `sbnKey`별 마지막 내용 해시(`WatermarkEntity.lastContentHash`) 비교로 30초 고정 버킷 의존 제거 | `NormalizerP1Test`, `CaptureStabilityTest`, `DedupeTest` | 중복 재전송·중복 DB 쓰기 제거 |
-| 3 | 2-1.3 | `NotifListener`에서 `EXTRA_MESSAGING_PERSON`과 `Message.senderPerson` 키/이름을 비교해 `RawMessage.fromSelf` 설정, `Normalizer`에서 본인 발신 메시지 제외 | `NormalizerP1Test` | 불필요한 자기 메시지 전송 제거 |
-| 4 | 2-1.4 | 대화형 워터마크를 타임스탬프 + 마지막 해시 기반으로 보강(크기 고정 히스토리 대응)하고 `NotifListener.onNotificationRemoved` → `Pipeline.onRemoved`로 삭제 시 워터마크 정리 | `NormalizerP1Test`, `CaptureStabilityTest` | 오래된 `conversation_watermark` 행 잔류 감소 |
-| 5 | 2-1.5 | `NotifListener.onListenerConnected`에서 `activeNotifications`를 `Pipeline.seedActive`로 시딩하고 `observeFloorMs`를 설정해 최초 관측·재연결 시 과거 히스토리 폭주 차단 | `NormalizerP1Test`, `CaptureStabilityTest` | 재연결 직후 대량 알림·전송 스파이크 제거 |
-| 6 | 2-1.6 | `NotifListener`에서 `visibility == VISIBILITY_PRIVATE`·`publicVersion`·`EXTRA_TEXT` 부재를 바탕으로 `osHiddenContent` 판정(영어 문구 의존 제거), 숨김 시 본문 빈 문자열 + `hiddenByOs = true` 유지 | `NormalizerP1Test` | 추가 비용 없음 |
-| 7 | 2-1.8 | `WatchdogWorker`가 `bound=false` 첫 관측 시 즉시 컴포넌트 토글 대신 `disconnectedSince` 기록 + `requestRebind`만 수행, 2분 유예(`REBIND_TOGGLE_GRACE_MS`) 초과 시에만 토글. 끊김 알림에 `setOnlyAlertOnce(true)` 적용 | `WatchdogWorker` 로직 + 기존 빌드/테스트 | 정상 바인딩 불필요한 토글·재바인딩 폭주 제거 |
-| 8 | 2-1.9 | `NotificationManagerCompat.getEnabledListenerPackages(context)` 사용 확인 (`WatchdogWorker` 및 `PrimaryScreens.listenerEnabled` 공통) | 기존 테스트 + 빌드 검증 | 추가 비용 없음 |
-| 9 | 2-1.10 | `OtpMasker`로 body 외 `title`·`sender` 및 템플릿 치환 변수(`Deliverer`)까지 OTP 마스킹 일관 적용 | `OtpAndTruncationTest`, `RuleEngineTest` | 정규식 컴파일 1회 재사용 |
-| 10 | 2-1.11 | `SafeRegex.truncateSurrogateSafe`로 4000자 절단 시 서로게이트 쌍 반절단 방지 및 `Evaluated.truncated` 플래그 실제 반영 | `OtpAndTruncationTest` | 추가 할당 최소화 |
-| 11 | 2-1.12 | `OtpMasker`가 단독 `\d{4,8}` 대신 인증/코드/OTP/verification/pin 등 문맥 키워드 인접 구간에서만 마스킹하도록 개선(연도·금액·시각·전화번호 오탐 제거) | `OtpAndTruncationTest`, `RuleEngineTest` | 짧은 슬라이스 검사만 수행 |
+| 번호 | 리뷰 ID | 변경 내용 | 검증 테스트 |
+| --- | --- | --- | --- |
+| 1 | 2-1.1 | `NotifListener` + `Normalizer.skipReason`에서 `FLAG_ONGOING_EVENT`, `FLAG_FOREGROUND_SERVICE`, 진행률(`EXTRA_PROGRESS_MAX > 0`/`EXTRA_PROGRESS_INDETERMINATE`), 기존 관측 알림의 `FLAG_ONLY_ALERT_ONCE` 갱신 제외 | `NormalizerP1Test`, `CaptureStabilityTest` |
+| 2 | 2-1.2 | `Dedupe.contentHash`/`exactKey` 도입. 대화형은 타임스탬프 워터마크, 비대화형은 `sbnKey`별 마지막 내용 해시(`WatermarkEntity.lastContentHash`) 비교로 30초 버킷 제거 | `NormalizerP1Test`, `CaptureStabilityTest`, `DedupeTest` |
+| 3 | 2-1.3 | `NotifListener.isSelfSender`로 `EXTRA_MESSAGING_PERSON`/`sender_person` 비교해 본인 발신 메시지 제외 | `NormalizerP1Test` |
+| 4 | 2-1.4 | 대화형 워터마크 타임스탬프+해시 보강 및 `onNotificationRemoved` → `Pipeline.onRemoved` 삭제 정리 | `NormalizerP1Test`, `CaptureStabilityTest` |
+| 5 | 2-1.5 | `onListenerConnected`에서 `activeNotifications` 시딩(`seedActive`) + `observeFloorMs` 설정으로 재연결 폭주 차단 | `NormalizerP1Test`, `CaptureStabilityTest` |
+| 6 | 2-1.6 | 영어 문구 의존 제거, `android.isSensitiveContent`/`VISIBILITY_SECRET`·빈 본문 기반 `hiddenByOs` 판정 | `NormalizerP1Test` |
+| 7 | 2-1.8 | `WatchdogWorker` 첫 미연결 시 2분 유예 후 토글 + 끊김 알림 `setOnlyAlertOnce(true)` + 주기 60분 절전 | 빌드·기존 테스트 |
+| 8 | 2-1.9 | `NotificationManagerCompat.getEnabledListenerPackages()` 사용 (`WatchdogWorker`, `PrimaryScreens`) | 빌드·기존 테스트 |
+| 9 | 2-1.10 | `OtpMasker`를 `body`·`title`·`sender` 및 `Deliverer` 템플릿 변수까지 일관 적용 | `OtpAndTruncationTest`, `RuleEngineTest` |
+| 10 | 2-1.11 | `SafeRegex.clipSafely`로 4,000자 서로게이트 안전 절단 및 `Evaluated.truncated` 플래그 실제 설정 | `OtpAndTruncationTest` |
+| 11 | 2-1.12 | `OtpMasker` 문맥 키워드 인접 판정 도입(연도·금액·시각·전화번호 오탐 제거) | `OtpAndTruncationTest`, `RuleEngineTest` |
 
 ### B. 전송 엔진 안정성 (9건)
 
-| 번호 | 리뷰 ID | 변경 내용 | 검증 테스트 | 자원 영향 |
-| --- | --- | --- | --- | --- |
-| 12 | 2-2.1 | `WebhookClient.readBoundedSnippet`으로 `body.source()`에서 최대 4 KiB(스니펫 512자)만 읽고 중단 (`body.string()` 전량 적재 제거) | `DeliveryEngineP1Test`, `WebhookClientTest` | 대용량 에러 응답 시 힙 급증·OOM 방지 |
-| 13 | 2-2.2 | `WebhookClient`가 `followRedirects(false)` / `followSslRedirects(false)` 상태에서 3xx 응답을 `redirect` 오류 클래스로 분류, `Deliverer`에서 재시도 없이 즉시 `DEAD` 처리 | `DeliveryEngineP1Test` | 잘못된 리다이렉트 URL에 대한 불필요한 재시도·트래픽 제거 |
-| 14 | 2-2.3 | `Deliverer.sendOne`이 전송 직전 `sentNow = System.currentTimeMillis()`로 페이로드 `sent_at`과 HMAC `X-NB-Timestamp`를 매 요청 새로 계산 | `DeliveryEngineP1Test` | 추가 비용 없음 |
-| 15 | 2-2.4 | `Deliverer.hold`가 `dao.successTimes` + `inFlightSuccesses`로 시간당 상한과 `summary` 경로의 이중 집계를 제거하고 요약 전송 시 `summary`만 기록 | `DeliveryEngineP1Test` | 불필요한 중복 DB 조회/요약 전송 방지 |
-| 16 | 2-2.6 | `Backoff.nextDelayMs`가 `retryAfterMs`보다 짧은 지터가 나오지 않도록 `maxOf(retryAfterMs, jitter(chosen, jitterUnit))` 보장, `Deliverer`가 요청별 `SecureRandom` 지터 주입 | `BackoffP1Test`, `PayloadAndBackoffTest` | 서버 429 재시도 폭주 방지 |
-| 17 | 2-2.7 | `Deliverer.runPass`가 웹훅(`destinationId`) 단위로 그룹화해 `Dispatchers.IO` + `Semaphore(MAX_CONCURRENT_DESTINATIONS = 4)` 병렬 전송 및 `runBudgetMs` 실행 시간 예산(기본 8분 / 즉시 15초) 준수, 초과 시 `scheduler.enqueue(0)`로 자연 이어받기 | `ParallelAndImmediateDeliveryTest` | 신규 스레드 0(기존 `Dispatchers.IO` 공유, 동시성 4 상한), 느린 웹훅의 타 웹훅 블로킹 및 WorkManager 10분 타임아웃 방지 |
-| 18 | 2-2.8 | `WebhookClient.parseRetryAfterMs`에서 초 단위 + HTTP-date(RFC 1123/IMF-fixdate) 파싱 지원, `WebhookClient`/`Deliverer`에서 복호화 실패 시 예외 타입 구분(`keystore` 오류 분류) 및 헤더 이름 `:` 포함 검증 | `DeliveryEngineP1Test`, `InvalidWebhookConfigTest` | 추가 비용 없음 |
-| 19 | 2-2.10 | `NotiBridgeApp`의 공유 `OkHttpClient`에 `ConnectionPool(5, 5, MINUTES)`, `Dispatcher(maxRequests = 16, maxRequestsPerHost = 4)`, `callTimeout` 상한 적용 | `DeliveryEngineP1Test`, `WebhookClientTest` | 소켓·스레드 폭주 방지, 연결 재사용으로 배터리·지연 절감 |
-| 20 | 2-2.12 | `Pipeline.immediateDrain`을 `NotiBridgeApp` 기존 IO `scope`에 연결해 1차 전송 즉시 시도(`IMMEDIATE_RUN_BUDGET_MS = 15s`), 이미 드레인 중(`DrainScheduler.isDrainActive()`)이거나 실패/재시도 남음 시 기존 WorkManager 경로로 합류 | `ParallelAndImmediateDeliveryTest` | 신규 스레드·워커 0, 정상 전송 시 불필요한 WorkManager 기상·SQLite Job 오버헤드 절감 |
+| 번호 | 리뷰 ID | 변경 내용 | 검증 테스트 |
+| --- | --- | --- | --- |
+| 12 | 2-2.1 | `WebhookClient.parseResponse` `response.peekBody(1024L)` 상한 읽기(스니펫 200자) | `DeliveryEngineP1Test`, `WebhookClientTest` |
+| 13 | 2-2.2 | 3xx 리다이렉트 `followRedirects(false)` + `config` 오류 분류, 재시도 없이 즉시 `DEAD` + `Location` 스니펫 | `DeliveryEngineP1Test` |
+| 14 | 2-2.3 | `Deliverer.sendOne` 요청 직전 `sent_at` 및 HMAC `X-NB-Timestamp` 재계산 | `DeliveryEngineP1Test` |
+| 15 | 2-2.4 | `Deliverer.hold` DB 성공 건수 + 진행 중 성공 건수 분리로 시간당 상한 이중 집계 제거 | `DeliveryEngineP1Test` |
+| 16 | 2-2.7 | `Backoff.nextDelayMs`에서 `maxOf(retryAfterMs, jitter(...))` 보장(조기 전송 금지) + `SecureRandom` 지터 | `BackoffP1Test`, `PayloadAndBackoffTest` |
+| 17 | 2-2.8 | `Deliverer.runPass` 웹훅별 병렬(`Semaphore(4)` on `Dispatchers.IO`) + 실행 예산(8분/15초) | `ParallelAndImmediateDeliveryTest` |
+| 18 | 2-2.10 | `OkHttpClient` `retryOnConnectionFailure(false)` + `ConnectionPool(5, 5m)` + `Dispatcher(16/4)` | `DeliveryEngineP1Test`, `ResourceOptimizationTest` |
+| 19 | 2-2.12 | Keystore 복호화 실패 시 Authorization 미전송·401 회피, `keystore` 오류 클래스 분류 | `DeliveryEngineP1Test` |
+| 20 | 2-2.11 | `Pipeline.immediateDrain`으로 리스너 1차 즉시 전송(예산 15초), 드레인 중복·실패 시 WorkManager 합류 | `ParallelAndImmediateDeliveryTest` |
 
 ### C. 저장소·성능·자원 (6건)
 
-| 번호 | 리뷰 ID | 변경 내용 | 검증 테스트 | 자원 영향 |
-| --- | --- | --- | --- | --- |
-| 21 | 2-3.1 | `BridgeDao.pruneOldEvents`(진행 중/일시정지 delivery 보유 이벤트 보호, 완료·실패 이벤트 삭제 + FK CASCADE) 및 `pruneOldWatermarks` 추가, 기존 일일 `MaintenanceWorker`에서 실행 | `StorageStabilityTest` | 신규 워커 0, DB 파일 무한 성장 및 SQLite 스캔 비용 증가 방지 |
-| 22 | 2-3.2 | `delivery(ruleId, status)` 복합 인덱스(`MIGRATION_2_3`) 추가, `lastRuleMatch`를 JOIN으로 재작성, `lastRuleMatches()` 일괄 조회 도입(`Pipeline`에서 쿨다운 규칙이 있을 때만 알림당 0~1회 조회) | `StorageStabilityTest` | 알림당 규칙 수×메시지 수 쿼리(N×M) → 0~1회로 축소 |
-| 23 | 2-3.4 | `BridgeDao.commitCapture` `@Transaction`으로 이벤트·전송 행·워터마크 갱신을 단일 SQLite 트랜잭션으로 원자화(암호화/저장 실패 시 워터마크 미진행) | `StorageStabilityTest` | 트랜잭션 통합으로 fsync 횟수 감소 + 유실 방지 |
-| 24 | 2-3.5 | `PrimaryScreens.checkRetryEligibility`로 본문 만료(`bodyCipher == null && bodyLen > 0`) 또는 웹훅 일시정지/비활성/삭제 상태의 `DEAD` 전송 재시도를 차단하고 명확한 사유 안내 표시 | `StorageStabilityTest` | 빈 본문 오전송 및 무의미한 재시도 루프 방지 |
-| 25 | 2-3.6 | `BridgeDao.saveDestinationAtomically` `@Transaction` 추가 및 `saveDestination`에서 헤더 암호화를 DB 쓰기 전에 선완료해 중간 실패 시 헤더 유실 차단 | `StorageStabilityTest` | 단일 트랜잭션으로 쓰기 축소 + 인증 헤더 무결성 보장 |
-| 26 | 2-3.8 | `AndroidKeystoreSecretBox`에 `@Volatile` + `synchronized(keyLock)` 키 캐시 도입, `AEADBadTagException`에서는 캐시 유지, 키/프로바이더 예외 시 자동 무효화 | `StorageStabilityTest` | 암·복호화마다 발생하던 Keystore Binder IPC를 최초 1회로 축소(CPU·배터리 절감) |
+| 번호 | 리뷰 ID | 변경 내용 | 검증 테스트 |
+| --- | --- | --- | --- |
+| 21 | 2-3.1 | `BridgeDao.pruneOldEvents`(진행/보류 중 이벤트 보호, CASCADE 정리) + `pruneOldWatermarks`를 `MaintenanceWorker`에서 실행 | `StorageStabilityTest` |
+| 22 | 2-3.2 | `delivery(ruleId, status)` 인덱스(`MIGRATION_2_3`) + `lastRuleMatch` JOIN + `lastRuleMatches()` 일괄 조회 | `StorageStabilityTest` |
+| 23 | 2-3.4 | `BridgeDao.commitCapture` `@Transaction`으로 이벤트·전송·워터마크 원자 저장 | `StorageStabilityTest` |
+| 24 | 2-3.5 | `PrimaryScreens.checkRetryEligibility`로 만료 본문(`bodyCipher == null && bodyLen > 0`)·일시정지·삭제 웹훅 재전송 차단 및 안내 | `StorageStabilityTest` |
+| 25 | 2-3.6 | `BridgeDao.saveDestinationAtomically` `@Transaction` + DB 쓰기 전 헤더 선암호화 | `StorageStabilityTest` |
+| 26 | 2-3.8 | `AndroidKeystoreSecretBox` `@Volatile` 키 캐시 + 키 예외 시 무효화(`AEADBadTagException`은 유지) | `StorageStabilityTest` |
 
 ### D. 데이터 안전 (2건)
 
-| 번호 | 리뷰 ID | 변경 내용 | 검증 테스트 | 자원 영향 |
-| --- | --- | --- | --- | --- |
-| 27 | 2-4.10 | `settings_export_note`/`settings_export_done`(EN·KO)에 헤더 키·HMAC 비밀키는 제외되지만 **웹훅 URL(URL 내 토큰 포함)은 평문으로 내보내짐**을 명시 | `ImportExportTest` | 없음 |
-| 28 | 2-4.9 | `importConfigJson`이 `ImportOutcome`(`Success`/`Failure`)을 반환하도록 변경. 읽기/JSON 오류 피드백, 가져온 웹훅 키·HMAC 재입력 안내, 존재하지 않는 `destinationId`를 가리키는 규칙 개수 경고 표시. 파일 IO를 `Dispatchers.IO`로 이동 | `ImportExportTest` | 메인 스레드 파일 IO 제거 |
+| 번호 | 리뷰 ID | 변경 내용 | 검증 테스트 |
+| --- | --- | --- | --- |
+| 27 | 2-4.10 | Export 안내/완료 문구(EN·KO)에 웹훅 URL(토큰 포함) 평문 저장 경고 명시 | `ImportExportTest` |
+| 28 | 2-4.9 | `importConfigJson` `ImportOutcome` 반환(읽기/JSON 실패 오류, 키·HMAC 재입력 안내, 존재하지 않는 웹훅 참조 규칙 경고) + IO 오프로드 | `ImportExportTest` |
 
 ---
 
@@ -80,18 +118,18 @@
 ```
 
 ### 통과 결과
-- `:core:test`: **51개 통과, 0 실패, 0 오류, 0 건너뜀** (8개 스위트 — 신규 `NormalizerP1Test` 5, `OtpAndTruncationTest` 4, `BackoffP1Test` 2 포함)
-- `:app:assembleDebug`: **성공** (Room 스키마 v3 `3.json` 내보내기 및 디버그 APK 빌드 정상)
-- `:app:testDebugUnitTest`: **41개 통과, 0 실패, 0 오류, 0 건너뜀** (14개 스위트 — 신규 `CaptureStabilityTest` 2, `DeliveryEngineP1Test` 3, `ParallelAndImmediateDeliveryTest` 3, `StorageStabilityTest` 6, `ImportExportTest` 3 포함)
-- 전체 합계: **92개 단위 테스트 전원 통과** (기존 64개 무손상 + 신규 회귀 테스트 28개)
-- 문자열 리소스 정합성: `values/strings.xml` ↔ `values-ko/strings.xml` **236개 키 1:1 및 포맷 지정자 일치** 확인
+- `:core:test`: **51개 통과, 0 실패, 0 오류, 0 건너뜀** (8개 스위트)
+- `:app:assembleDebug`: **성공** (Room v3 `3.json` 스키마 내보내기 및 APK 빌드 정상)
+- `:app:testDebugUnitTest`: **44개 통과, 0 실패, 0 오류, 0 건너뜀** (15개 스위트 — `ResourceOptimizationTest` 3건 포함)
+- 전체 합계: **95개 단위 테스트 전원 통과** (기존 64건 무손상 + 신규 회귀 테스트 31건)
+- 문자열 리소스 정합성: `values/strings.xml` ↔ `values-ko/strings.xml` **236개 키 1:1 및 포맷 지정자 일치**
 
 ---
 
-## 실기기에서만 확인 가능한 항목
+## 실기기에서만 확인 가능한 항목 (실측 필요)
 
-1. **진행형/상시 알림 실알림 필터링(2-1.1)**: 음악 재생, 다운로드 진행바, 내비게이션, 포그라운드 서비스 알림이 실제 기기에서 `NotificationListenerService` 경유로 전송되지 않는지 확인.
-2. **Android Keystore 하드웨어 키 캐시·잠금해제(2-3.8)**: 화면 잠금·Doze 상태에서 백그라운드 즉시 전송 및 재시도 시 `AndroidKeystoreSecretBox` 캐시 히트 및 기기 잠금 해제 후 키 무효화 동작 확인.
-3. **잠금화면 민감 알림 숨김(2-1.6)**: 잠금화면 알림 내용 숨김 설정 활성화 시 다양한 OEM(Samsung One UI / Pixel)에서 `visibility == VISIBILITY_PRIVATE`·`publicVersion` 조합이 본문 노출 없이 `hiddenByOs=true`로 기록되는지 확인.
-4. **워치독·재바인딩·Doze 즉시 전송(2-1.8, 2-2.12)**: 프로세스 재시작 및 Doze 복귀 시 `WatchdogWorker`가 정상 연결을 끊지 않는지, 일반 깨어있는 상태에서 리스너 1차 즉시 전송 지연이 체감상 즉시 수준인지 및 실패 시 WorkManager 백오프 인계가 정상 동작하는지 확인.
-5. **실배터리·발열 모니터링**: 24시간 이상 실사용 중 배터리 사용량·백그라운드 깨움 횟수(Battery Historian / 시스템 배터리 통계) 및 `MaintenanceWorker` 일일 실행 후 DB 크기 안정화 확인.
+1. **진행형/상시 알림 실알림 필터링(2-1.1)**: 음악·다운로드·내비게이션·포그라운드 서비스 알림이 실기기에서 0건 전송되는지 확인.
+2. **배터리·Doze 기상 실측**: Battery Historian / 시스템 배터리 통계로 24시간 실사용 중 기상 횟수·배터리 소모율·발열 실측.
+3. **Android Keystore 하드웨어 키 캐시(2-3.8)**: 잠금·Doze 상태에서 백그라운드 즉시 전송 및 잠금 해제 후 키 무효화 동작 확인.
+4. **잠금화면 민감 알림 숨김(2-1.6)**: Samsung One UI / Pixel 잠금화면 내용 숨김 환경에서 `hiddenByOs=true` 동작 확인.
+5. **워치독 60분 주기·리스너 1차 즉시 전송(2-1.8, 2-2.11)**: Doze 복귀 및 프로세스 재시작 시 재바인딩 안정성과 알림 수신→웹훅 도착 체감 지연 확인.
