@@ -35,6 +35,13 @@
     <string name="nav_apps_sub">전달할 앱 선택</string>
     <string name="nav_rules">규칙</string>
     <string name="nav_rules_sub">필터, OTP 처리, 연결 웹훅</string>
+    <string name="home_manage">관리</string>
+    <string name="settings_section_general">일반</string>
+    <string name="settings_section_privacy">개인정보</string>
+    <string name="settings_section_backup">백업</string>
+    <string name="settings_section_help">도움말</string>
+    <string name="settings_diag_sub">권한, 배터리, 네트워크, 대기열 점검</string>
+    <string name="nav_home">홈</string>
     <string name="nav_log">활동</string>
     <string name="nav_settings">설정</string>
 

@@ -1,5 +1,19 @@
 package app.notibridge.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.getValue
+import app.notibridge.theme.NbRadius
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -59,25 +73,41 @@ fun AccessStep(onGrant: () -> Unit) {
     Column(
         Modifier.fillMaxSize().background(colors.paper).padding(horizontal = NbSpacing.screenHorizontal),
     ) {
+        Spacer(Modifier.height(NbSpacing.lg))
+        OnboardingProgress(step = 1)
         Spacer(Modifier.height(NbSpacing.xl))
-        Text(stringResource(R.string.onboard_step, 1), style = MaterialTheme.typography.labelMedium, color = colors.ink3)
-        Spacer(Modifier.height(NbSpacing.xl))
-        Text(stringResource(R.string.onboard_access_title), style = MaterialTheme.typography.displayLarge, color = colors.ink)
+        NbCard(color = if (colors.dark) colors.elevated else colors.yellowSoft) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                LineFlower(size = 72.dp)
+            }
+            Spacer(Modifier.height(NbSpacing.xl))
+            BridgeGraphic(flowing = true, broken = false, nodeBackground = if (colors.dark) colors.subtle else colors.elevated)
+        }
+        Spacer(Modifier.height(NbSpacing.xxl))
+        Text(
+            stringResource(R.string.onboard_access_title),
+            style = MaterialTheme.typography.headlineLarge,
+            color = colors.ink,
+        )
         Spacer(Modifier.height(NbSpacing.md))
         Text(stringResource(R.string.onboard_access_body), style = MaterialTheme.typography.bodyLarge, color = colors.ink2)
-        Spacer(Modifier.height(NbSpacing.xxl))
-        LineFlower()
         Spacer(Modifier.weight(1f))
-        Text(stringResource(R.string.onboard_access_hint), style = MaterialTheme.typography.labelSmall, color = colors.ink3)
+        NbCard(color = colors.subtle, contentPadding = PaddingValues(NbSpacing.lg)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Lock, contentDescription = null, tint = colors.ink2, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(NbSpacing.md))
+                Text(stringResource(R.string.onboard_access_hint), style = MaterialTheme.typography.labelSmall, color = colors.ink2)
+            }
+        }
         Spacer(Modifier.height(NbSpacing.lg))
-        NbButton(stringResource(R.string.onboard_access_button), onClick = onGrant)
+        NbButton(stringResource(R.string.onboard_access_button), accent = true, onClick = onGrant)
         Spacer(Modifier.height(NbSpacing.xl))
     }
 }
 
 @Composable
 fun AppPickBody(
-    step: String? = null,
+    step: Int? = null,
     title: String,
     lead: String,
     query: String,
@@ -97,19 +127,19 @@ fun AppPickBody(
     ) {
         if (showBack) {
             NbTopBar(title = title, onBack = onBack)
-        } else {
-            Spacer(Modifier.height(NbSpacing.xl))
             if (step != null) {
-                Text(step, style = MaterialTheme.typography.labelMedium, color = colors.ink3)
-                Spacer(Modifier.height(NbSpacing.md))
+                OnboardingProgress(step = step)
+                Spacer(Modifier.height(NbSpacing.lg))
             }
-            Text(title, style = MaterialTheme.typography.titleLarge, color = colors.ink)
+        } else {
+            Spacer(Modifier.height(NbSpacing.lg))
+            if (step != null) {
+                OnboardingProgress(step = step)
+                Spacer(Modifier.height(NbSpacing.xl))
+            }
+            Text(title, style = MaterialTheme.typography.headlineLarge, color = colors.ink)
+            Spacer(Modifier.height(NbSpacing.sm))
         }
-        if (showBack && step != null) {
-            Text(step, style = MaterialTheme.typography.labelMedium, color = colors.ink3)
-            Spacer(Modifier.height(NbSpacing.xs))
-        }
-        Spacer(Modifier.height(NbSpacing.sm))
         Text(lead, style = MaterialTheme.typography.bodyLarge, color = colors.ink2)
         Spacer(Modifier.height(NbSpacing.md))
         SearchLine(query, onQuery, stringResource(R.string.apps_search))
@@ -143,22 +173,10 @@ fun AppPickBody(
                             Image(
                                 bitmap = item.icon,
                                 contentDescription = null,
-                                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)),
+                                modifier = Modifier.size(42.dp).clip(RoundedCornerShape(NbRadius.sm)),
                             )
                         } else {
-                            Surface(
-                                color = colors.subtle,
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        item.label.take(1).uppercase(),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = colors.ink2,
-                                    )
-                                }
-                            }
+                            NbAvatar(item.label, size = 42.dp)
                         }
                         Spacer(Modifier.width(NbSpacing.md))
                         Column(Modifier.weight(1f).padding(end = NbSpacing.sm)) {
@@ -177,21 +195,15 @@ fun AppPickBody(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Surface(
-                            color = colors.subtle,
-                            shape = RoundedCornerShape(4.dp),
-                            border = BorderStroke(1.dp, colors.hairline),
+                        NbChip(
+                            text = roleText,
+                            tone = if (item.role == "APP") Tone.Neutral else Tone.Accent,
+                            dot = false,
                             modifier = Modifier
                                 .padding(end = NbSpacing.sm)
+                                .clip(RoundedCornerShape(percent = 50))
                                 .clickable(role = Role.Button, onClickLabel = roleText) { onPickRole(item) },
-                        ) {
-                            Text(
-                                roleText,
-                                color = colors.ink,
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.padding(horizontal = NbSpacing.sm, vertical = NbSpacing.xs),
-                            )
-                        }
+                        )
                         NbSwitch(item.enabled, onCheckedChange = null)
                     }
                     if (index != rows.lastIndex) NbDivider()
@@ -201,7 +213,7 @@ fun AppPickBody(
         }
         if (onDone != null && doneLabel != null) {
             Spacer(Modifier.height(NbSpacing.sm))
-            NbButton(doneLabel, onClick = onDone)
+            NbButton(doneLabel, accent = true, onClick = onDone)
             Spacer(Modifier.height(NbSpacing.lg))
         }
     }
@@ -237,7 +249,7 @@ sealed interface TestConnectionResult {
 fun WebhookForm(
     title: String,
     body: String,
-    step: String?,
+    step: Int?,
     preset: String,
     onPreset: (String) -> Unit,
     url: String,
@@ -271,15 +283,19 @@ fun WebhookForm(
     ) {
         if (showBack) {
             NbTopBar(title = title, onBack = onBack)
+            if (step != null) {
+                OnboardingProgress(step = step)
+                Spacer(Modifier.height(NbSpacing.lg))
+            }
         } else {
-            Spacer(Modifier.height(NbSpacing.xl))
-            Text(title, style = MaterialTheme.typography.titleLarge, color = colors.ink)
+            Spacer(Modifier.height(NbSpacing.lg))
+            if (step != null) {
+                OnboardingProgress(step = step)
+                Spacer(Modifier.height(NbSpacing.xl))
+            }
+            Text(title, style = MaterialTheme.typography.headlineLarge, color = colors.ink)
+            Spacer(Modifier.height(NbSpacing.sm))
         }
-        if (step != null) {
-            Text(step, style = MaterialTheme.typography.labelMedium, color = colors.ink3)
-            Spacer(Modifier.height(NbSpacing.xs))
-        }
-        Spacer(Modifier.height(NbSpacing.sm))
         Text(body, style = MaterialTheme.typography.bodyLarge, color = colors.ink2)
         SectionLabel(stringResource(R.string.dest_preset_label))
         NbSegmentedSelector(
@@ -356,15 +372,11 @@ fun WebhookForm(
         when (testResult) {
             is TestConnectionResult.Success -> {
                 Spacer(Modifier.height(NbSpacing.md))
-                Text(
-                    testResult.message,
-                    color = if (colors.dark) colors.mint else colors.ink,
-                    style = MaterialTheme.typography.bodyLarge,
-                )
+                StatusBanner(testResult.message, Tone.Success)
             }
             is TestConnectionResult.Failure -> {
                 Spacer(Modifier.height(NbSpacing.md))
-                Text(testResult.message, color = colors.danger, style = MaterialTheme.typography.bodyLarge)
+                StatusBanner(testResult.message, Tone.Danger)
             }
             TestConnectionResult.Idle, TestConnectionResult.Running -> Unit
         }
@@ -386,8 +398,30 @@ fun WebhookForm(
             advanced()
         }
         Spacer(Modifier.height(NbSpacing.lg))
-        NbButton(primary, onClick = onPrimary)
+        NbButton(primary, accent = step != null, onClick = onPrimary)
         Spacer(Modifier.height(NbSpacing.xl))
+    }
+}
+
+@Composable
+fun StatusBanner(message: String, tone: Tone, modifier: Modifier = Modifier) {
+    val colors = LocalNbColors.current
+    val (bg, fg, icon) = when (tone) {
+        Tone.Success -> Triple(colors.mintSoft, colors.ink, Icons.Filled.CheckCircle)
+        Tone.Danger -> Triple(colors.dangerSoft, colors.ink, Icons.Filled.Warning)
+        else -> Triple(colors.subtle, colors.ink2, Icons.Filled.Info)
+    }
+    val iconTint = when (tone) {
+        Tone.Success -> if (colors.dark) colors.mint else androidx.compose.ui.graphics.Color(0xFF2E8B67)
+        Tone.Danger -> colors.danger
+        else -> colors.ink3
+    }
+    NbCard(modifier = modifier, color = bg, contentPadding = PaddingValues(NbSpacing.lg)) {
+        Row(verticalAlignment = Alignment.Top) {
+            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(NbSpacing.md))
+            Text(message, style = MaterialTheme.typography.bodyLarge, color = fg, modifier = Modifier.weight(1f))
+        }
     }
 }
 
@@ -415,6 +449,17 @@ fun HomePane(
     onAccess: (() -> Unit)?,
 ) {
     val colors = LocalNbColors.current
+    val heroBg by animateColorAsState(
+        when {
+            dangerStatus -> colors.dangerSoft
+            activeHealthy -> colors.yellow
+            else -> colors.elevated
+        },
+        label = "hero",
+    )
+    val heroInk = if (activeHealthy && !dangerStatus) colors.onAccent else colors.ink
+    val heroInk2 = if (activeHealthy && !dangerStatus) colors.onAccent.copy(alpha = 0.72f) else colors.ink2
+    val heroNode = if (activeHealthy && !dangerStatus) colors.onAccent.copy(alpha = 0.08f) else colors.subtle
     Column(
         Modifier
             .fillMaxSize()
@@ -422,38 +467,71 @@ fun HomePane(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = NbSpacing.screenHorizontal),
     ) {
-        Spacer(Modifier.height(NbSpacing.xl))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                stringResource(R.string.home_kicker),
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.ink3,
-                modifier = Modifier.weight(1f),
-            )
-            NbStatusPill(
-                text = word,
-                active = activeHealthy,
-                danger = dangerStatus,
-            )
-        }
         Spacer(Modifier.height(NbSpacing.lg))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(end = NbSpacing.md)) {
-                Text(
-                    word,
-                    style = MaterialTheme.typography.displayLarge,
-                    color = if (activeHealthy && colors.dark) colors.yellow else colors.ink,
-                )
-                Spacer(Modifier.height(NbSpacing.sm))
-                Text(sub, style = MaterialTheme.typography.bodyLarge, color = colors.ink2)
+            LineFlower(size = 30.dp)
+            Spacer(Modifier.width(NbSpacing.sm))
+            Text(
+                stringResource(R.string.app_name),
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.ink,
+                modifier = Modifier.weight(1f),
+            )
+            NbStatusPill(text = word, active = activeHealthy, danger = dangerStatus)
+        }
+        Spacer(Modifier.height(NbSpacing.lg))
+        NbCard(color = heroBg) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = NbSpacing.md)) {
+                    Text(stringResource(R.string.home_kicker), style = MaterialTheme.typography.labelMedium, color = heroInk2)
+                    Spacer(Modifier.height(NbSpacing.xs))
+                    Text(word, style = MaterialTheme.typography.displayLarge, color = heroInk)
+                }
+                NbSwitch(checked = on, onCheckedChange = onToggle, onAccentSurface = activeHealthy && !dangerStatus)
             }
-            NbSwitch(checked = on, onCheckedChange = onToggle)
-        }
-        if (onAccess != null) {
             Spacer(Modifier.height(NbSpacing.sm))
-            TextLink(stringResource(R.string.onboard_access_button), onClick = onAccess)
+            Text(sub, style = MaterialTheme.typography.bodyLarge, color = heroInk2)
+            Spacer(Modifier.height(NbSpacing.xl))
+            BridgeGraphic(
+                flowing = on && activeHealthy,
+                broken = dangerStatus,
+                onSurface = heroInk,
+                nodeBackground = heroNode,
+            )
+            if (onAccess != null) {
+                Spacer(Modifier.height(NbSpacing.lg))
+                NbButton(stringResource(R.string.onboard_access_button), onClick = onAccess)
+            }
         }
-        Spacer(Modifier.height(NbSpacing.xl))
+        if (!error.isNullOrBlank()) {
+            Spacer(Modifier.height(NbSpacing.md))
+            NbCard(color = colors.dangerSoft, contentPadding = PaddingValues(NbSpacing.lg)) {
+                Row(verticalAlignment = Alignment.Top) {
+                    Icon(Icons.Filled.Warning, contentDescription = null, tint = colors.danger, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(NbSpacing.md))
+                    Text(error, style = MaterialTheme.typography.bodyLarge, color = colors.ink, modifier = Modifier.weight(1f))
+                }
+                if (onDiagnostics != null) {
+                    Spacer(Modifier.height(NbSpacing.md))
+                    NbOutlinedButton(stringResource(R.string.home_diag), danger = true, onClick = onDiagnostics)
+                }
+            }
+        } else if (onDiagnostics != null) {
+            Spacer(Modifier.height(NbSpacing.md))
+            NbOutlinedButton(stringResource(R.string.home_diag), icon = Icons.Filled.Build, onClick = onDiagnostics)
+        }
+        if (!hiddenHint.isNullOrBlank()) {
+            Spacer(Modifier.height(NbSpacing.md))
+            NbCard(color = colors.subtle, contentPadding = PaddingValues(start = NbSpacing.lg, end = NbSpacing.sm, top = NbSpacing.sm, bottom = NbSpacing.sm)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Info, contentDescription = null, tint = colors.ink3, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(NbSpacing.md))
+                    Text(hiddenHint, style = MaterialTheme.typography.labelSmall, color = colors.ink2, modifier = Modifier.weight(1f))
+                    TextLink(stringResource(R.string.home_hidden_dismiss), onClick = onDismissHidden)
+                }
+            }
+        }
+        Spacer(Modifier.height(NbSpacing.md))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(NbSpacing.sm),
@@ -461,59 +539,39 @@ fun HomePane(
             MetricTile(
                 label = stringResource(R.string.home_today),
                 value = todayCount.toString(),
-                accent = activeHealthy && todayCount > 0,
-                danger = false,
+                tone = if (todayCount > 0) Tone.Success else Tone.Neutral,
                 onClick = onLog,
                 modifier = Modifier.weight(1f),
             )
             MetricTile(
                 label = stringResource(R.string.home_pending),
                 value = pendingCount.toString(),
-                accent = false,
-                danger = false,
+                tone = if (pendingCount > 0) Tone.Accent else Tone.Neutral,
                 onClick = onLog,
                 modifier = Modifier.weight(1f),
             )
             MetricTile(
                 label = stringResource(R.string.home_failed),
                 value = failedCount.toString(),
-                accent = false,
-                danger = failedCount > 0,
+                tone = if (failedCount > 0) Tone.Danger else Tone.Neutral,
                 onClick = onDiagnostics ?: onLog,
                 modifier = Modifier.weight(1f),
             )
         }
-        Spacer(Modifier.height(NbSpacing.lg))
-        Text(lastSent, style = MaterialTheme.typography.bodyLarge, color = colors.ink2)
-        if (!hiddenHint.isNullOrBlank()) {
-            Spacer(Modifier.height(NbSpacing.sm))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(hiddenHint, style = MaterialTheme.typography.labelSmall, color = colors.ink3, modifier = Modifier.weight(1f))
-                Spacer(Modifier.width(NbSpacing.sm))
-                TextLink(stringResource(R.string.home_hidden_dismiss), onClick = onDismissHidden)
-            }
-        }
-        if (!error.isNullOrBlank()) {
-            Spacer(Modifier.height(NbSpacing.sm))
-            Text(error, style = MaterialTheme.typography.bodyLarge, color = colors.danger)
-        }
-        if (onDiagnostics != null) {
-            Spacer(Modifier.height(NbSpacing.md))
-            NbOutlinedButton(stringResource(R.string.home_diag), onClick = onDiagnostics)
-        }
-        Spacer(Modifier.height(NbSpacing.xl))
-        NbDivider()
-        HomeLink(stringResource(R.string.nav_dest), stringResource(R.string.nav_dest_sub), onWebhook)
-        NbDivider()
-        HomeLink(stringResource(R.string.nav_apps), stringResource(R.string.nav_apps_sub), onApps)
-        NbDivider()
-        HomeLink(stringResource(R.string.nav_rules), stringResource(R.string.nav_rules_sub), onRules)
-        NbDivider()
-        Spacer(Modifier.height(NbSpacing.md))
-        Row {
-            TextLink(stringResource(R.string.nav_log), onClick = onLog)
-            Spacer(Modifier.width(NbSpacing.xl))
-            TextLink(stringResource(R.string.nav_settings), onClick = onSettings)
+        Spacer(Modifier.height(NbSpacing.sm))
+        Text(
+            lastSent,
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.ink3,
+            modifier = Modifier.padding(horizontal = NbSpacing.xs),
+        )
+        SectionLabel(stringResource(R.string.home_manage))
+        NbGroup {
+            SettingRow(stringResource(R.string.nav_dest), stringResource(R.string.nav_dest_sub), icon = Icons.AutoMirrored.Filled.Send, onClick = onWebhook)
+            NbDivider()
+            SettingRow(stringResource(R.string.nav_apps), stringResource(R.string.nav_apps_sub), icon = Icons.Filled.Notifications, onClick = onApps)
+            NbDivider()
+            SettingRow(stringResource(R.string.nav_rules), stringResource(R.string.nav_rules_sub), icon = Icons.Filled.Build, onClick = onRules)
         }
         Spacer(Modifier.height(NbSpacing.xl))
     }
@@ -523,50 +581,30 @@ fun HomePane(
 private fun MetricTile(
     label: String,
     value: String,
-    accent: Boolean,
-    danger: Boolean,
+    tone: Tone,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalNbColors.current
-    val bg = if (accent) colors.yellow else colors.elevated
-    val valColor = when {
-        danger -> colors.danger
-        accent -> colors.onAccent
-        else -> colors.ink
+    val dot = when (tone) {
+        Tone.Success -> if (colors.dark) colors.mint else androidx.compose.ui.graphics.Color(0xFF2E8B67)
+        Tone.Accent -> if (colors.dark) colors.yellow else androidx.compose.ui.graphics.Color(0xFFB59A12)
+        Tone.Danger -> colors.danger
+        Tone.Neutral -> colors.control
     }
-    val lblColor = if (accent) colors.onAccent else colors.ink3
-    val border = when {
-        accent && !colors.dark -> BorderStroke(1.5.dp, colors.accentBorder)
-        danger -> BorderStroke(1.dp, colors.danger)
-        else -> BorderStroke(1.dp, colors.hairline)
-    }
-    Surface(
-        modifier = modifier.clickable(role = Role.Button, onClickLabel = label, onClick = onClick),
-        color = bg,
-        shape = RoundedCornerShape(4.dp),
-        border = border,
+    NbCard(
+        modifier = modifier,
+        color = if (tone == Tone.Danger) colors.dangerSoft else colors.elevated,
+        onClick = onClick,
+        onClickLabel = label,
+        contentPadding = PaddingValues(horizontal = NbSpacing.lg, vertical = NbSpacing.lg),
     ) {
-        Column(Modifier.padding(horizontal = NbSpacing.md, vertical = NbSpacing.md)) {
-            Text(value, style = MetricStyle, color = valColor)
-            Spacer(Modifier.height(NbSpacing.xs))
-            Text(label, style = MaterialTheme.typography.labelSmall, color = lblColor)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+            Spacer(Modifier.width(6.dp))
+            Text(label, style = MaterialTheme.typography.labelMedium, color = colors.ink2, maxLines = 1)
         }
-    }
-}
-
-@Composable
-private fun HomeLink(title: String, detail: String, onClick: () -> Unit) {
-    val colors = LocalNbColors.current
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .clickable(role = Role.Button, onClickLabel = title, onClick = onClick)
-            .padding(vertical = NbSpacing.md),
-    ) {
-        Text(title, style = MaterialTheme.typography.labelLarge, color = colors.ink)
-        Spacer(Modifier.height(2.dp))
-        Text(detail, style = MaterialTheme.typography.labelSmall, color = colors.ink3)
+        Spacer(Modifier.height(NbSpacing.sm))
+        Text(value, style = MetricStyle, color = if (tone == Tone.Danger) colors.danger else colors.ink, maxLines = 1)
     }
 }

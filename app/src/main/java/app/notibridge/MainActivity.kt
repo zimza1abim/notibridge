@@ -12,6 +12,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.runtime.CompositionLocalProvider
+import app.notibridge.ui.LocalTabRoot
+import app.notibridge.ui.NbBottomBar
+import app.notibridge.ui.Tab
+import app.notibridge.ui.tab
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -65,6 +74,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BridgeRoot() {
     val context = LocalContext.current
@@ -113,13 +123,20 @@ private fun BridgeRoot() {
         }
 
         SecureFlag(screen.requiresSecureFlag())
-        AnimatedContent(
-            targetState = screen,
-            modifier = Modifier
+        val imeVisible = WindowInsets.isImeVisible
+        val selectedTab = screen.tab()
+        Column(
+            Modifier
                 .fillMaxSize()
                 .background(LocalNbColors.current.paper)
                 .windowInsetsPadding(WindowInsets.systemBars)
                 .imePadding(),
+        ) {
+        AnimatedContent(
+            targetState = screen,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
             transitionSpec = {
                 if (reduceMotion) {
                     fadeIn(tween(MotionTokens.FADE)) togetherWith fadeOut(tween(MotionTokens.FADE))
@@ -134,6 +151,7 @@ private fun BridgeRoot() {
             },
             label = "screen",
         ) { current ->
+            CompositionLocalProvider(LocalTabRoot provides (current.tab() != null && current != Screen.Home)) {
             when (current) {
                 Screen.Onboarding -> OnboardingScreen(
                     onFinished = { stack.clear(); stack.add(Screen.Home) },
@@ -162,6 +180,26 @@ private fun BridgeRoot() {
                 Screen.Diagnostics -> DiagnosticsScreen(onBack = popBack, onOpen = { stack.add(it) })
                 Screen.License -> LicenseScreen(onBack = popBack)
             }
+            }
+        }
+        if (selectedTab != null && !imeVisible) {
+            NbBottomBar(
+                selected = selectedTab,
+                onSelect = { tab ->
+                    val target = when (tab) {
+                        Tab.Home -> Screen.Home
+                        Tab.Activity -> Screen.Activity
+                        Tab.Apps -> Screen.Apps
+                        Tab.Settings -> Screen.Settings
+                    }
+                    if (target != screen) {
+                        stack.clear()
+                        stack.add(Screen.Home)
+                        if (target != Screen.Home) stack.add(target)
+                    }
+                },
+            )
+        }
         }
     }
 }

@@ -10,7 +10,14 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.items
+import app.notibridge.theme.NbRadius
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -256,7 +263,7 @@ fun OnboardingScreen(onFinished: () -> Unit) {
             },
             showBack = true,
             onBack = { step = 2 },
-            stepLabel = stringResource(R.string.onboard_step, 3),
+            stepLabel = 3,
             intro = stringResource(R.string.onboard_hook_body),
         )
     }
@@ -300,21 +307,33 @@ fun ActivityScreen(onBack: () -> Unit = {}, onOpen: (String) -> Unit) {
     ) {
         NbTopBar(title = stringResource(R.string.activity_title), onBack = onBack)
         if (rows.isEmpty()) {
-            Spacer(Modifier.height(NbSpacing.xxl))
-            Text(stringResource(R.string.activity_empty_title), style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-            Spacer(Modifier.height(NbSpacing.sm))
-            Text(stringResource(R.string.activity_empty_body), style = MaterialTheme.typography.bodyLarge, color = colors.ink2)
-            Spacer(Modifier.height(NbSpacing.xl))
-            LineFlower()
+            Spacer(Modifier.height(NbSpacing.md))
+            EmptyCard(
+                title = stringResource(R.string.activity_empty_title),
+                body = stringResource(R.string.activity_empty_body),
+            )
         } else {
-            LazyColumn(Modifier.weight(1f)) {
-                itemsIndexed(rows, key = { _, row -> row.id }) { index, row ->
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NbSpacing.sm)) {
+                items(rows, key = { row -> row.id }) { row ->
                     ActivityRow(row, now) { row.eventId?.let(onOpen) }
-                    if (index != rows.lastIndex) NbDivider()
                 }
-                item { Spacer(Modifier.height(NbSpacing.xl)) }
+                item { Spacer(Modifier.height(NbSpacing.lg)) }
             }
         }
+    }
+}
+
+@Composable
+fun EmptyCard(title: String?, body: String, modifier: Modifier = Modifier) {
+    val colors = LocalNbColors.current
+    NbCard(modifier = modifier, contentPadding = PaddingValues(NbSpacing.xl)) {
+        LineFlower(size = 52.dp)
+        Spacer(Modifier.height(NbSpacing.lg))
+        if (title != null) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = colors.ink)
+            Spacer(Modifier.height(NbSpacing.xs))
+        }
+        Text(body, style = MaterialTheme.typography.bodyLarge, color = colors.ink2)
     }
 }
 
@@ -326,62 +345,59 @@ private fun ActivityRow(row: TimelineRow, now: Long, onClick: () -> Unit) {
         "otp_drop", "no_match", "no_destination", "destination_disabled", "not_allowed" -> stringResource(R.string.activity_filtered_line)
         else -> row.body
     }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(enabled = row.eventId != null, role = Role.Button, onClickLabel = row.sender.ifBlank { row.app }, onClick = onClick)
-            .padding(vertical = NbSpacing.lg),
-        verticalAlignment = Alignment.Top,
+    val muted = row.kind != "sent" && row.kind != "failed" && row.kind != "pending"
+    NbCard(
+        onClick = if (row.eventId != null) onClick else null,
+        onClickLabel = row.sender.ifBlank { row.app },
+        contentPadding = PaddingValues(NbSpacing.lg),
     ) {
-        Column(Modifier.weight(1f).padding(end = NbSpacing.md)) {
-            Text(row.app, style = MaterialTheme.typography.labelSmall, color = colors.ink3)
-            Spacer(Modifier.height(2.dp))
-            Text(
-                row.sender.ifBlank { row.app },
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (bodyText.isNotBlank()) {
+        Row(verticalAlignment = Alignment.Top) {
+            NbAvatar(row.app, size = 40.dp)
+            Spacer(Modifier.width(NbSpacing.md))
+            Column(Modifier.weight(1f).padding(end = NbSpacing.sm)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        row.app,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.ink3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Text(" · " + relativeTime(row.at, now), style = MaterialTheme.typography.labelSmall, color = colors.ink3, maxLines = 1)
+                }
+                Spacer(Modifier.height(2.dp))
                 Text(
-                    bodyText,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = colors.ink2,
+                    row.sender.ifBlank { row.app },
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (muted) colors.ink2 else colors.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (bodyText.isNotBlank()) {
+                    Text(
+                        bodyText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.ink2,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-        }
-        Column(horizontalAlignment = Alignment.End) {
-            Text(relativeTime(row.at, now), style = MaterialTheme.typography.labelSmall, color = colors.ink3)
-            Spacer(Modifier.height(NbSpacing.xs))
-            when (row.kind) {
-                "sent" -> SentChip()
-                "failed" -> Text(stringResource(R.string.status_failed), color = colors.danger, style = MaterialTheme.typography.labelMedium)
-                "pending" -> Text(stringResource(R.string.status_pending), color = colors.ink2, style = MaterialTheme.typography.labelMedium)
-                "summary" -> Text(stringResource(R.string.status_summary), color = colors.ink2, style = MaterialTheme.typography.labelMedium)
-                "duplicate" -> Text(stringResource(R.string.status_dup), color = colors.ink2, style = MaterialTheme.typography.labelMedium)
-                else -> Text(stringResource(R.string.status_filtered), color = colors.ink2, style = MaterialTheme.typography.labelMedium)
-            }
+            StatusChip(row.kind)
         }
     }
 }
 
 @Composable
-private fun SentChip() {
-    val colors = LocalNbColors.current
-    Surface(
-        color = colors.mint,
-        shape = RoundedCornerShape(8.dp),
-        border = if (colors.dark) null else BorderStroke(1.5.dp, colors.accentBorder),
-    ) {
-        Text(
-            stringResource(R.string.chip_sent),
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = NbSpacing.xs),
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.onAccent,
-        )
+private fun StatusChip(kind: String) {
+    when (kind) {
+        "sent" -> NbChip(stringResource(R.string.chip_sent), Tone.Success)
+        "failed" -> NbChip(stringResource(R.string.status_failed), Tone.Danger)
+        "pending" -> NbChip(stringResource(R.string.status_pending), Tone.Accent)
+        "summary" -> NbChip(stringResource(R.string.status_summary), Tone.Neutral)
+        "duplicate" -> NbChip(stringResource(R.string.status_dup), Tone.Neutral)
+        else -> NbChip(stringResource(R.string.status_filtered), Tone.Neutral)
     }
 }
 
@@ -437,27 +453,44 @@ fun ActivityDetailScreen(id: String, onBack: () -> Unit) {
     ) {
         NbTopBar(title = stringResource(R.string.activity_detail), onBack = onBack)
         val current = event ?: return@Column
-        Spacer(Modifier.height(NbSpacing.md))
-        Text(current.appLabel, style = MaterialTheme.typography.labelSmall, color = colors.ink3)
-        Text(current.sender.ifBlank { current.title }, style = MaterialTheme.typography.titleLarge, color = colors.ink)
-        Spacer(Modifier.height(NbSpacing.md))
-        if (revealed) {
-            if (current.bodyCipher == null && current.bodyLen > 0) {
-                Text(stringResource(R.string.activity_body_expired), style = MaterialTheme.typography.bodyLarge, color = colors.ink3)
-            } else {
-                Text(body, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+        Spacer(Modifier.height(NbSpacing.xs))
+        NbCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                NbAvatar(current.appLabel, size = 44.dp)
+                Spacer(Modifier.width(NbSpacing.md))
+                Column(Modifier.weight(1f)) {
+                    Text(current.appLabel, style = MaterialTheme.typography.labelSmall, color = colors.ink3)
+                    Text(current.sender.ifBlank { current.title }, style = MaterialTheme.typography.titleLarge, color = colors.ink)
+                }
             }
-            TextLink(stringResource(R.string.activity_hide)) { revealed = false }
-        } else {
-            TextLink(stringResource(R.string.activity_reveal)) { revealed = true }
+            Spacer(Modifier.height(NbSpacing.lg))
+            if (revealed) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(colors.subtle, RoundedCornerShape(NbRadius.md))
+                        .padding(NbSpacing.lg),
+                ) {
+                    if (current.bodyCipher == null && current.bodyLen > 0) {
+                        Text(stringResource(R.string.activity_body_expired), style = MaterialTheme.typography.bodyLarge, color = colors.ink3)
+                    } else {
+                        Text(body, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+                    }
+                }
+                Spacer(Modifier.height(NbSpacing.md))
+                NbOutlinedButton(stringResource(R.string.activity_hide)) { revealed = false }
+            } else {
+                NbOutlinedButton(stringResource(R.string.activity_reveal)) { revealed = true }
+            }
         }
-        Spacer(Modifier.height(NbSpacing.xl))
-        NbDivider()
-        Spacer(Modifier.height(NbSpacing.md))
-        Text(stringResource(R.string.activity_attempts), style = MaterialTheme.typography.labelMedium, color = colors.ink2)
-        deliveries.forEach { delivery ->
-            AttemptBlock(delivery)
-            NbDivider()
+        if (deliveries.isNotEmpty()) {
+            SectionLabel(stringResource(R.string.activity_attempts))
+            NbGroup {
+                deliveries.forEachIndexed { index, delivery ->
+                    AttemptBlock(delivery)
+                    if (index != deliveries.lastIndex) NbDivider()
+                }
+            }
         }
         val destById = remember(destinations) { destinations.associateBy { it.id } }
         val deadDeliveries = deliveries.filter { it.status == "DEAD" }
@@ -476,11 +509,8 @@ fun ActivityDetailScreen(id: String, onBack: () -> Unit) {
                     RetryBlockReason.DESTINATION_DISABLED -> R.string.activity_retry_disabled
                     RetryBlockReason.DESTINATION_MISSING -> R.string.activity_retry_missing_dest
                 }
-                Text(
-                    stringResource(messageRes),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = colors.danger,
-                )
+                StatusBanner(stringResource(messageRes), Tone.Danger)
+                Spacer(Modifier.height(NbSpacing.sm))
             }
         }
         if (eligible.isNotEmpty()) {
@@ -515,18 +545,22 @@ private fun AttemptBlock(delivery: DeliveryEntity) {
         .container.db.dao().observeAttempts(delivery.id).collectAsState(emptyList())
     val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm:ss") }
     val zone = remember { ZoneId.systemDefault() }
-    Column(Modifier.padding(vertical = NbSpacing.md)) {
+    Column(Modifier.padding(horizontal = LocalGroupInset.current, vertical = NbSpacing.md)) {
         val summary = WebhookRequests.reason(delivery.lastHttpCode, delivery.lastErrorClass)
         val statusLine = when (delivery.status) {
             "SENT" -> stringResource(R.string.chip_sent)
             "DEAD" -> "${stringResource(R.string.status_failed)} · $summary"
             else -> stringResource(R.string.status_pending)
         }
-        Text(
+        NbChip(
             statusLine + (delivery.lastHttpCode?.let { " ($it)" }.orEmpty()),
-            style = MaterialTheme.typography.bodyLarge,
-            color = if (delivery.status == "DEAD") colors.danger else colors.ink,
+            when (delivery.status) {
+                "SENT" -> Tone.Success
+                "DEAD" -> Tone.Danger
+                else -> Tone.Accent
+            },
         )
+        Spacer(Modifier.height(NbSpacing.sm))
         attempts.forEach { attempt ->
             val atStr = Instant.ofEpochMilli(attempt.at).atZone(zone).format(timeFormatter)
             val detail = listOfNotNull(

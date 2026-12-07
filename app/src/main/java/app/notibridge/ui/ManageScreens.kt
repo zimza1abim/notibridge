@@ -15,6 +15,22 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -157,7 +173,7 @@ fun AppsScreen(
         )
     }
     AppPickBody(
-        step = if (onDone != null) stringResource(R.string.onboard_step, 2) else null,
+        step = if (onDone != null) 2 else null,
         title = stringResource(if (onDone != null) R.string.onboard_apps_title else R.string.apps_title),
         lead = stringResource(if (onDone != null) R.string.apps_onboard_lead else R.string.apps_lead),
         query = query,
@@ -289,40 +305,51 @@ fun RulesScreen(onBack: () -> Unit, onEdit: (String?) -> Unit) {
         Spacer(Modifier.height(NbSpacing.lg))
         if (sorted.isEmpty()) {
             Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.rules_empty), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
-                Spacer(Modifier.height(NbSpacing.xl))
-                LineFlower()
+                EmptyCard(title = null, body = stringResource(R.string.rules_empty))
             }
         } else {
-            LazyColumn(Modifier.weight(1f)) {
-                itemsIndexed(sorted, key = { _, rule -> rule.id }) { index, rule ->
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NbSpacing.sm)) {
+                items(sorted, key = { rule -> rule.id }) { rule ->
                     val hasIncompatibleRegex = incompatibleById.containsKey(rule.id)
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable(role = Role.Button, onClickLabel = rule.name) { onEdit(rule.id) }
-                            .padding(vertical = NbSpacing.md),
+                    NbCard(
+                        onClick = { onEdit(rule.id) },
+                        onClickLabel = rule.name,
+                        contentPadding = PaddingValues(NbSpacing.lg),
                     ) {
-                        Text(
-                            rule.name,
-                            color = if (rule.enabled) colors.ink else colors.ink3,
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                        if (hasIncompatibleRegex) {
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                stringResource(R.string.rules_incompatible_badge),
-                                color = colors.danger,
-                                style = MaterialTheme.typography.labelSmall,
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            NbIconBadge(
+                                Icons.Filled.Build,
+                                tint = if (rule.enabled) colors.onAccent else colors.ink3,
+                                background = if (rule.enabled) colors.yellow else colors.subtle,
+                                size = 36.dp,
+                            )
+                            Spacer(Modifier.width(NbSpacing.md))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    rule.name,
+                                    color = if (rule.enabled) colors.ink else colors.ink3,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (hasIncompatibleRegex) {
+                                    Spacer(Modifier.height(NbSpacing.xs))
+                                    NbChip(stringResource(R.string.rules_incompatible_badge), Tone.Danger)
+                                }
+                            }
+                            Spacer(Modifier.width(NbSpacing.sm))
+                            NbChip(
+                                stringResource(if (rule.enabled) R.string.home_on else R.string.home_off),
+                                if (rule.enabled) Tone.Success else Tone.Neutral,
                             )
                         }
                     }
-                    if (index != sorted.lastIndex) NbDivider()
                 }
+                item { Spacer(Modifier.height(NbSpacing.sm)) }
             }
         }
         Spacer(Modifier.height(NbSpacing.sm))
-        NbButton(stringResource(R.string.rules_add)) { onEdit(null) }
+        NbButton(stringResource(R.string.rules_add), icon = Icons.Filled.Add) { onEdit(null) }
         Spacer(Modifier.height(NbSpacing.lg))
     }
 }
@@ -851,33 +878,44 @@ fun DestinationsScreen(onBack: () -> Unit, onEdit: (String?) -> Unit) {
         Spacer(Modifier.height(NbSpacing.lg))
         if (rows.isEmpty()) {
             Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.dest_empty), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
-                Spacer(Modifier.height(NbSpacing.xl))
-                LineFlower()
+                EmptyCard(title = null, body = stringResource(R.string.dest_empty))
             }
         } else {
-            LazyColumn(Modifier.weight(1f)) {
-                itemsIndexed(rows, key = { _, row -> row.id }) { index, row ->
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable(role = Role.Button, onClickLabel = row.name) { onEdit(row.id) }
-                            .padding(vertical = NbSpacing.md),
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NbSpacing.sm)) {
+                items(rows, key = { row -> row.id }) { row ->
+                    val host = runCatching { Uri.parse(row.url).host }.getOrNull().orEmpty()
+                    val paused = row.pausedReason != null
+                    NbCard(
+                        onClick = { onEdit(row.id) },
+                        onClickLabel = row.name,
+                        contentPadding = PaddingValues(NbSpacing.lg),
                     ) {
-                        Text(row.name, color = colors.ink, style = MaterialTheme.typography.bodyLarge)
-                        val host = runCatching { Uri.parse(row.url).host }.getOrNull().orEmpty()
-                        Text(
-                            if (row.pausedReason != null) stringResource(R.string.dest_paused) else host,
-                            color = if (row.pausedReason != null) colors.danger else colors.ink3,
-                            style = MaterialTheme.typography.labelSmall,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            NbIconBadge(
+                                Icons.AutoMirrored.Filled.Send,
+                                tint = if (row.enabled && !paused) colors.onAccent else colors.ink3,
+                                background = if (row.enabled && !paused) colors.yellow else colors.subtle,
+                                size = 36.dp,
+                            )
+                            Spacer(Modifier.width(NbSpacing.md))
+                            Column(Modifier.weight(1f)) {
+                                Text(row.name, color = colors.ink, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(host, color = colors.ink3, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Spacer(Modifier.width(NbSpacing.sm))
+                            when {
+                                paused -> NbChip(stringResource(R.string.dest_paused), Tone.Danger)
+                                !row.enabled -> NbChip(stringResource(R.string.home_off), Tone.Neutral)
+                                else -> NbChip(stringResource(R.string.home_on), Tone.Success)
+                            }
+                        }
                     }
-                    if (index != rows.lastIndex) NbDivider()
                 }
+                item { Spacer(Modifier.height(NbSpacing.sm)) }
             }
         }
         Spacer(Modifier.height(NbSpacing.sm))
-        NbButton(stringResource(R.string.dest_add)) { onEdit(null) }
+        NbButton(stringResource(R.string.dest_add), icon = Icons.Filled.Add) { onEdit(null) }
         Spacer(Modifier.height(NbSpacing.lg))
     }
 }
@@ -902,7 +940,7 @@ fun WebhookEditor(
     onPrimaryDone: () -> Unit,
     showBack: Boolean,
     onBack: () -> Unit,
-    stepLabel: String?,
+    stepLabel: Int?,
     intro: String,
 ) {
     val context = LocalContext.current
@@ -1481,49 +1519,57 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit) {
             .padding(horizontal = NbSpacing.screenHorizontal),
     ) {
         NbTopBar(title = stringResource(R.string.settings_title), onBack = onBack)
-        SettingRow(stringResource(R.string.settings_theme_row), themeLabel(settings.theme)) {
-            openPicker = SettingsPicker.THEME
+        SectionLabel(stringResource(R.string.settings_section_general))
+        NbGroup {
+            SettingRow(stringResource(R.string.settings_theme_row), themeLabel(settings.theme)) {
+                openPicker = SettingsPicker.THEME
+            }
+            NbDivider()
+            SettingRow(stringResource(R.string.settings_retention_row), stringResource(R.string.settings_days, settings.bodyRetentionDays)) {
+                openPicker = SettingsPicker.RETENTION
+            }
+            NbDivider()
+            SettingRow(stringResource(R.string.settings_retry_row), stringResource(R.string.settings_retry_value, settings.maxAttempts)) {
+                openPicker = SettingsPicker.RETRIES
+            }
         }
-        NbDivider()
-        SettingRow(stringResource(R.string.settings_retention_row), stringResource(R.string.settings_days, settings.bodyRetentionDays)) {
-            openPicker = SettingsPicker.RETENTION
+        SectionLabel(stringResource(R.string.settings_section_privacy))
+        NbGroup {
+            NbSwitchRow(
+                title = stringResource(R.string.settings_exclude),
+                checked = settings.excludeBody,
+                onCheckedChange = { scope.launch { app.container.settings.setExcludeBody(it) } },
+            )
+            NbDivider()
+            NbSwitchRow(
+                title = stringResource(R.string.settings_quiet),
+                detail = stringResource(R.string.settings_quiet_help),
+                checked = settings.quietEnabled,
+                onCheckedChange = {
+                    scope.launch {
+                        app.container.settings.setQuiet(it, settings.quietStartMinute, settings.quietEndMinute)
+                    }
+                },
+            )
         }
-        NbDivider()
-        SettingRow(stringResource(R.string.settings_retry_row), stringResource(R.string.settings_retry_value, settings.maxAttempts)) {
-            openPicker = SettingsPicker.RETRIES
+        SectionLabel(stringResource(R.string.settings_section_backup))
+        NbGroup {
+            SettingRow(stringResource(R.string.settings_export), stringResource(R.string.settings_export_note)) { export.launch("notibridge.json") }
+            NbDivider()
+            SettingRow(stringResource(R.string.settings_import), stringResource(R.string.settings_import_note)) {
+                import.launch(arrayOf("application/json", "*/*"))
+            }
         }
-        NbDivider()
-        NbSwitchRow(
-            title = stringResource(R.string.settings_exclude),
-            checked = settings.excludeBody,
-            onCheckedChange = { scope.launch { app.container.settings.setExcludeBody(it) } },
-        )
-        NbDivider()
-        NbSwitchRow(
-            title = stringResource(R.string.settings_quiet),
-            detail = stringResource(R.string.settings_quiet_help),
-            checked = settings.quietEnabled,
-            onCheckedChange = {
-                scope.launch {
-                    app.container.settings.setQuiet(it, settings.quietStartMinute, settings.quietEndMinute)
-                }
-            },
-        )
-        NbDivider()
-        SettingRow(stringResource(R.string.settings_export), stringResource(R.string.settings_export_note)) { export.launch("notibridge.json") }
-        NbDivider()
-        SettingRow(stringResource(R.string.settings_import), stringResource(R.string.settings_import_note)) {
-            import.launch(arrayOf("application/json", "*/*"))
-        }
-        NbDivider()
         if (note.isNotBlank()) {
-            Spacer(Modifier.height(NbSpacing.sm))
-            Text(note, color = if (noteIsError) colors.danger else colors.ink2, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(NbSpacing.md))
+            StatusBanner(note, if (noteIsError) Tone.Danger else Tone.Success)
         }
-        TextLink(stringResource(R.string.settings_diag)) { onOpen(Screen.Diagnostics) }
-        TextLink(stringResource(R.string.settings_about)) { onOpen(Screen.License) }
-        Spacer(Modifier.height(NbSpacing.sm))
-        Text(stringResource(R.string.settings_version, BuildConfig.VERSION_NAME), color = colors.ink3, style = MaterialTheme.typography.labelSmall)
+        SectionLabel(stringResource(R.string.settings_section_help))
+        NbGroup {
+            SettingRow(stringResource(R.string.settings_diag), stringResource(R.string.settings_diag_sub)) { onOpen(Screen.Diagnostics) }
+            NbDivider()
+            SettingRow(stringResource(R.string.settings_about), stringResource(R.string.settings_version, BuildConfig.VERSION_NAME)) { onOpen(Screen.License) }
+        }
         Spacer(Modifier.height(NbSpacing.xl))
     }
     when (openPicker) {
@@ -1599,7 +1645,8 @@ fun DiagnosticsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit = {}) {
             .padding(horizontal = NbSpacing.screenHorizontal),
     ) {
         NbTopBar(title = stringResource(R.string.diag_title), onBack = onBack)
-        Spacer(Modifier.height(NbSpacing.sm))
+        Spacer(Modifier.height(NbSpacing.xs))
+        NbGroup {
         DiagLine(stringResource(R.string.diag_access), if (access) stringResource(R.string.diag_ok) else stringResource(R.string.diag_access_bad), access) { openListenerSettings(context) }
         NbDivider()
         DiagLine(stringResource(R.string.diag_listener), if (settings.listenerConnected) stringResource(R.string.diag_ok) else stringResource(R.string.diag_access_bad), settings.listenerConnected) { openListenerSettings(context) }
@@ -1641,12 +1688,15 @@ fun DiagnosticsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit = {}) {
                 false,
             ) { onOpen(Screen.Rules) }
         }
-        Spacer(Modifier.height(NbSpacing.lg))
-        Text(stringResource(R.string.diag_types), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
+        }
         Spacer(Modifier.height(NbSpacing.md))
-        Text(stringResource(R.string.diag_force_stop), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
+        NbCard(color = colors.subtle, contentPadding = PaddingValues(NbSpacing.lg)) {
+            Text(stringResource(R.string.diag_types), color = colors.ink2, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(NbSpacing.md))
+            Text(stringResource(R.string.diag_force_stop), color = colors.ink2, style = MaterialTheme.typography.bodyMedium)
+        }
         Spacer(Modifier.height(NbSpacing.lg))
-        NbButton(stringResource(R.string.diag_copy)) {
+        NbOutlinedButton(stringResource(R.string.diag_copy)) {
             val text = buildString {
                 appendLine("access=$access")
                 appendLine("listener=${settings.listenerConnected}")
@@ -1665,7 +1715,7 @@ fun DiagnosticsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit = {}) {
         }
         if (copied) {
             Spacer(Modifier.height(NbSpacing.sm))
-            Text(stringResource(R.string.diag_copied), color = colors.ink, style = MaterialTheme.typography.bodyLarge)
+            StatusBanner(stringResource(R.string.diag_copied), Tone.Success)
         }
         Spacer(Modifier.height(NbSpacing.xl))
     }
@@ -1674,15 +1724,41 @@ fun DiagnosticsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit = {}) {
 @Composable
 private fun DiagLine(label: String, value: String, ok: Boolean, onClick: () -> Unit) {
     val colors = LocalNbColors.current
-    Column(
+    val okColor = if (colors.dark) colors.mint else androidx.compose.ui.graphics.Color(0xFF2E8B67)
+    Row(
         Modifier
             .fillMaxWidth()
+            .heightIn(min = 60.dp)
             .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
-            .padding(vertical = NbSpacing.md),
+            .padding(horizontal = LocalGroupInset.current, vertical = NbSpacing.md),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, color = colors.ink3, style = MaterialTheme.typography.labelMedium)
-        Spacer(Modifier.height(2.dp))
-        Text(value, color = if (ok) colors.ink else colors.danger, style = MaterialTheme.typography.bodyLarge)
+        Box(
+            Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(if (ok) colors.mintSoft else colors.dangerSoft),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (ok) Icons.Filled.Check else Icons.Filled.Close,
+                contentDescription = null,
+                tint = if (ok) okColor else colors.danger,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Spacer(Modifier.width(NbSpacing.md))
+        Column(Modifier.weight(1f)) {
+            Text(label, color = colors.ink3, style = MaterialTheme.typography.labelMedium)
+            Spacer(Modifier.height(2.dp))
+            Text(value, color = if (ok) colors.ink else colors.danger, style = MaterialTheme.typography.bodyLarge)
+        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = colors.ink3,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
@@ -1701,13 +1777,19 @@ fun LicenseScreen(onBack: () -> Unit) {
             .padding(horizontal = NbSpacing.screenHorizontal),
     ) {
         NbTopBar(title = stringResource(R.string.settings_about), onBack = onBack)
-        Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, color = colors.ink)
-        Spacer(Modifier.height(NbSpacing.sm))
-        Text(stringResource(R.string.settings_version, BuildConfig.VERSION_NAME), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
-        Spacer(Modifier.height(NbSpacing.sm))
-        Text(stringResource(R.string.settings_font), color = colors.ink, style = MaterialTheme.typography.bodyLarge)
-        Spacer(Modifier.height(NbSpacing.lg))
-        Text(license, color = colors.ink2, style = MaterialTheme.typography.labelSmall)
+        NbCard {
+            LineFlower(size = 56.dp)
+            Spacer(Modifier.height(NbSpacing.lg))
+            Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium, color = colors.ink)
+            Spacer(Modifier.height(NbSpacing.xs))
+            Text(stringResource(R.string.settings_version, BuildConfig.VERSION_NAME), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(NbSpacing.md))
+            NbChip(stringResource(R.string.settings_font), Tone.Neutral, dot = false)
+        }
+        Spacer(Modifier.height(NbSpacing.md))
+        NbCard(color = colors.subtle) {
+            Text(license, color = colors.ink2, style = MaterialTheme.typography.labelSmall)
+        }
         Spacer(Modifier.height(NbSpacing.xl))
     }
 }

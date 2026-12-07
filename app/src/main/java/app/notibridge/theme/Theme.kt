@@ -25,33 +25,47 @@ import app.notibridge.R
  * Accent yellow and mint are not Material primary. Primary stays an inverted ink surface.
  */
 object NbTokens {
-    val paperDark = Color(0xFF0B0B0B)
-    val paperLight = Color(0xFFF6F3EC)
-    val elevatedDark = Color(0xFF141414)
+    val paperDark = Color(0xFF0D0E11)
+    val paperLight = Color(0xFFF3F2EE)
+    val elevatedDark = Color(0xFF17191E)
     val elevatedLight = Color(0xFFFFFFFF)
-    val subtleDark = Color(0xFF1A1A1A)
-    val subtleLight = Color(0xFFEDE9E0)
-    val hairlineDark = Color(0xFF2A2A2A)
-    val hairlineLight = Color(0xFFD8D3C8)
-    val controlDark = Color(0xFF6A6A6A)
-    val controlLight = Color(0xFF7A766C)
-    val inkDark = Color(0xFFF4F1EA)
-    val inkLight = Color(0xFF161616)
-    val ink2Dark = Color(0xFFA8A59C)
-    val ink2Light = Color(0xFF5C5A55)
-    val ink3Dark = Color(0xFF8C8982)
-    val ink3Light = Color(0xFF64625C)
-    val disabledDark = Color(0xFF55534E)
-    val disabledLight = Color(0xFF8A877F)
+    val subtleDark = Color(0xFF22252C)
+    val subtleLight = Color(0xFFE9E7E1)
+    val hairlineDark = Color(0xFF2B2E36)
+    val hairlineLight = Color(0xFFE2DFD7)
+    val controlDark = Color(0xFF6B6F79)
+    val controlLight = Color(0xFF8C887E)
+    val inkDark = Color(0xFFF3F2EE)
+    val inkLight = Color(0xFF15161A)
+    val ink2Dark = Color(0xFFB0B2B9)
+    val ink2Light = Color(0xFF55565C)
+    val ink3Dark = Color(0xFF8D909A)
+    val ink3Light = Color(0xFF6B6C72)
+    val disabledDark = Color(0xFF51545C)
+    val disabledLight = Color(0xFF9C9A93)
     val yellow = Color(0xFFF3E27A)
     val mint = Color(0xFFA8E6CF)
-    val onAccentDark = Color(0xFF0B0B0B)
-    val onAccentLight = Color(0xFF161616)
-    val dangerDark = Color(0xFFE07A7A)
-    val dangerLight = Color(0xFFA43F3F)
+    val onAccentDark = Color(0xFF15161A)
+    val onAccentLight = Color(0xFF15161A)
+    val dangerDark = Color(0xFFF2877D)
+    val dangerLight = Color(0xFFB4403A)
+    val dangerSoftDark = Color(0xFF3A1F1F)
+    val dangerSoftLight = Color(0xFFFBE4E1)
+    val mintSoftDark = Color(0xFF173029)
+    val mintSoftLight = Color(0xFFDDF4EA)
+    val yellowSoftDark = Color(0xFF34301A)
+    val yellowSoftLight = Color(0xFFFBF3C8)
     val focusDark = Color(0xFFF3E27A)
-    val focusLight = Color(0xFF161616)
-    val accentBorderLight = Color(0xFF161616)
+    val focusLight = Color(0xFF15161A)
+    val accentBorderLight = Color(0x00000000)
+}
+
+/** Corner radii. Large soft surfaces, pill controls. */
+object NbRadius {
+    val sm = 12.dp
+    val md = 16.dp
+    val lg = 24.dp
+    val xl = 28.dp
 }
 
 object NbSpacing {
@@ -61,7 +75,8 @@ object NbSpacing {
     val lg = 16.dp
     val xl = 24.dp
     val xxl = 32.dp
-    val screenHorizontal = 24.dp
+    val screenHorizontal = 20.dp
+    val cardPadding = 20.dp
 }
 
 @Immutable
@@ -81,6 +96,9 @@ data class NbColors(
     val accentBorder: Color,
     val danger: Color,
     val focus: Color,
+    val dangerSoft: Color,
+    val mintSoft: Color,
+    val yellowSoft: Color,
     val dark: Boolean,
 )
 
@@ -100,6 +118,9 @@ fun darkNbColors() = NbColors(
     accentBorder = NbTokens.yellow,
     danger = NbTokens.dangerDark,
     focus = NbTokens.focusDark,
+    dangerSoft = NbTokens.dangerSoftDark,
+    mintSoft = NbTokens.mintSoftDark,
+    yellowSoft = NbTokens.yellowSoftDark,
     dark = true,
 )
 
@@ -119,6 +140,9 @@ fun lightNbColors() = NbColors(
     accentBorder = NbTokens.accentBorderLight,
     danger = NbTokens.dangerLight,
     focus = NbTokens.focusLight,
+    dangerSoft = NbTokens.dangerSoftLight,
+    mintSoft = NbTokens.mintSoftLight,
+    yellowSoft = NbTokens.yellowSoftLight,
     dark = false,
 )
 
@@ -136,15 +160,23 @@ fun nbTypography(): Typography {
     val display = TextStyle(
         fontFamily = Pretendard,
         fontWeight = FontWeight.ExtraBold,
-        fontSize = 48.sp,
-        lineHeight = 50.4.sp,
-        letterSpacing = 0.em,
+        fontSize = 40.sp,
+        lineHeight = 46.sp,
+        letterSpacing = (-0.02).em,
     )
     val title = TextStyle(
         fontFamily = Pretendard,
         fontWeight = FontWeight.Bold,
         fontSize = 22.sp,
         lineHeight = 28.sp,
+        letterSpacing = (-0.01).em,
+    )
+    val headline = TextStyle(
+        fontFamily = Pretendard,
+        fontWeight = FontWeight.ExtraBold,
+        fontSize = 30.sp,
+        lineHeight = 36.sp,
+        letterSpacing = (-0.02).em,
     )
     val body = TextStyle(
         fontFamily = Pretendard,
@@ -167,7 +199,8 @@ fun nbTypography(): Typography {
     return Typography(
         displayLarge = display,
         displayMedium = display,
-        headlineLarge = title,
+        headlineLarge = headline,
+        headlineMedium = headline.copy(fontSize = 26.sp, lineHeight = 32.sp),
         titleLarge = title,
         titleMedium = body.copy(fontWeight = FontWeight.SemiBold),
         bodyLarge = body,
@@ -187,17 +220,18 @@ fun nbTypography(): Typography {
 /** Home figures. Larger than title, smaller than display, so the three counts match the mock. */
 val MetricStyle = TextStyle(
     fontFamily = Pretendard,
-    fontWeight = FontWeight.Bold,
-    fontSize = 32.sp,
-    lineHeight = 36.sp,
+    fontWeight = FontWeight.ExtraBold,
+    fontSize = 30.sp,
+    lineHeight = 34.sp,
+    letterSpacing = (-0.02).em,
 )
 
 private val NbShapes = Shapes(
-    extraSmall = RoundedCornerShape(2.dp),
-    small = RoundedCornerShape(4.dp),
-    medium = RoundedCornerShape(4.dp),
-    large = RoundedCornerShape(4.dp),
-    extraLarge = RoundedCornerShape(8.dp),
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(NbRadius.sm),
+    medium = RoundedCornerShape(NbRadius.md),
+    large = RoundedCornerShape(NbRadius.lg),
+    extraLarge = RoundedCornerShape(NbRadius.xl),
 )
 
 private fun materialScheme(colors: NbColors): ColorScheme {
