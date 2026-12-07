@@ -1,6 +1,20 @@
-# NotiBridge
+<p align="center">
+  <img src="docs/images/icon.png" width="112" alt="NotiBridge app icon">
+</p>
 
-> Forward Android notifications — SMS, RCS, and any app you choose — to your own HTTPS webhooks.
+<h1 align="center">NotiBridge</h1>
+
+<p align="center">
+  <b>Forward Android notifications — SMS, RCS, and any app you choose — to your own HTTPS webhooks.</b>
+</p>
+
+<p align="center">
+  <img src="docs/images/screenshots/home-light.png" width="240" alt="Home, light theme">
+  &nbsp;
+  <img src="docs/images/screenshots/home-dark.png" width="240" alt="Home, dark theme">
+  &nbsp;
+  <img src="docs/images/screenshots/home-error.png" width="240" alt="Home showing an authentication error">
+</p>
 
 NotiBridge listens to notifications through Android's notification listener, filters them with your rules, and delivers them to one or more webhooks with retries, signing, and an encrypted local queue.
 
@@ -17,6 +31,7 @@ NotiBridge listens to notifications through Android's notification listener, fil
 ## Contents
 
 - [Highlights](#highlights)
+- [Screenshots](#screenshots)
 - [Privacy & Security](#privacy--security)
 - [Getting Started](#getting-started)
 - [Using the App](#using-the-app)
@@ -38,6 +53,23 @@ NotiBridge listens to notifications through Android's notification listener, fil
 - 🔐 **Signed requests**: optional HMAC-SHA256 signature on every delivery.
 - 🩺 **Diagnostics**: checks for notification access, listener connection, battery optimization, network, and the queue in one place.
 - 🌗 **Modern UI**: Jetpack Compose, light and dark themes, bottom navigation.
+
+## Screenshots
+
+### Onboarding
+
+| 1 · Notification access | 2 · Apps | 3 · Webhook |
+|:---:|:---:|:---:|
+| <img src="docs/images/screenshots/onboarding-access.png" width="230" alt="Onboarding step 1: notification access"> | <img src="docs/images/screenshots/onboarding-apps.png" width="230" alt="Onboarding step 2: choose apps"> | <img src="docs/images/screenshots/onboarding-webhook.png" width="230" alt="Onboarding step 3: webhook with a successful test"> |
+
+### Settings and diagnostics
+
+| Settings | Diagnostics |
+|:---:|:---:|
+| <img src="docs/images/screenshots/settings.png" width="230" alt="Settings grouped by section"> | <img src="docs/images/screenshots/diagnostics.png" width="230" alt="Diagnostics checklist"> |
+
+> [!NOTE]
+> Screenshots are rendered from the real Compose screens with sample data.
 
 ## Privacy & Security
 
