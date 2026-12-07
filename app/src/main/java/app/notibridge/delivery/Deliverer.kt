@@ -1,0 +1,400 @@
+package app.notibridge.delivery
+
+import android.content.Context
+import android.util.Log
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+import app.notibridge.BuildConfig
+import app.notibridge.NotiBridgeApp
+import app.notibridge.R
+import app.notibridge.core.Backoff
+import app.notibridge.core.DestinationLimits
+import app.notibridge.core.EventKind
+import app.notibridge.core.PayloadBuilder
+import app.notibridge.core.PayloadInput
+import app.notibridge.core.SendOutcome
+import app.notibridge.core.Signer
+import app.notibridge.core.SummaryPlanner
+import app.notibridge.core.TemplateRenderer
+import app.notibridge.core.Ulid
+import app.notibridge.health.Alerts
+import app.notibridge.storage.AttemptEntity
+import app.notibridge.storage.BridgeDao
+import app.notibridge.storage.DeliveryEntity
+import app.notibridge.storage.DestinationEntity
+import app.notibridge.storage.EventEntity
+import app.notibridge.storage.SecretBox
+import app.notibridge.storage.SettingsStore
+import java.time.Instant
+import java.time.ZoneId
+
+class Deliverer(
+    private val context: Context,
+    private val dao: BridgeDao,
+    private val secrets: SecretBox,
+    private val settings: SettingsStore,
+    private val client: WebhookClient,
+    private val scheduler: DrainScheduler,
+    private val alerts: Alerts,
+) {
+    suspend fun run() {
+        val now = System.currentTimeMillis()
+        dao.recoverStuck(now - 120_000, now)
+        val due = dao.due(now).sortedBy { delivery ->
+            // Posted order is applied after we load events. Keep a stable fallback.
+            delivery.nextAttemptAt
+        }
+        val events = LinkedHashMap<String, EventEntity>()
+        val destinations = LinkedHashMap<String, DestinationEntity>()
+        val ordered = due.mapNotNull { delivery ->
+            val event = events.getOrPut(delivery.eventId) { dao.event(delivery.eventId) ?: return@mapNotNull null }
+            val destination = destinations.getOrPut(delivery.destinationId) {
+                dao.destination(delivery.destinationId) ?: return@mapNotNull null
+            }
+            if (!destination.enabled || destination.pausedReason != null) return@mapNotNull null
+            Triple(delivery, event, destination)
+        }.sortedBy { it.second.postedAt }
+
+        var dead = 0
+        val held = LinkedHashMap<String, MutableList<Triple<DeliveryEntity, EventEntity, DestinationEntity>>>()
+        val sentThisRun = HashMap<String, MutableList<Long>>()
+        for ((delivery, event, destination) in ordered) {
+            val decision = hold(now, destination, sentThisRun[destination.id].orEmpty())
+            if (!decision.send) {
+                if (decision.becauseCap) {
+                    held.getOrPut(destination.id) { mutableListOf() }.add(Triple(delivery, event, destination))
+                } else {
+                    val retryAt = decision.retryAtMs
+                    if (retryAt != null) postpone(delivery, retryAt, now)
+                }
+                continue
+            }
+            val outcome = sendOne(delivery, event, destination, now, summary = false)
+            if (outcome == SendOutcome.SENT) {
+                sentThisRun.getOrPut(destination.id) { mutableListOf() }.add(System.currentTimeMillis())
+            }
+            if (outcome == SendOutcome.DEAD) dead++
+        }
+        for ((destinationId, rows) in held) {
+            val destination = rows.first().third
+            val hourStart = now - 3_600_000L
+            val already = dao.sentRuleSince(destinationId, SUMMARY_RULE, hourStart) > 0
+            if (SummaryPlanner.shouldEmit(rows.size, already) && sendSummary(destination, rows.size, now)) {
+                rows.forEach { (delivery, _, _) ->
+                    dao.updateDelivery(
+                        id = delivery.id,
+                        status = "SENT",
+                        attemptCount = delivery.attemptCount,
+                        nextAttemptAt = now,
+                        httpCode = null,
+                        errorClass = "summary",
+                        now = now,
+                        ignoreAge = delivery.ignoreAge,
+                    )
+                }
+            } else {
+                val retryAt = now + 60_000L
+                rows.forEach { (delivery, _, _) -> postpone(delivery, retryAt, now) }
+            }
+        }
+        if (dead > 0) alerts.dead(dead)
+        val soonest = dao.soonest()
+        if (soonest != null) scheduler.enqueue((soonest - System.currentTimeMillis()).coerceAtLeast(0L))
+    }
+
+    private suspend fun hold(
+        now: Long,
+        destination: DestinationEntity,
+        extraSent: List<Long>,
+    ) = DestinationLimits.decide(
+        nowMs = now,
+        recentSentAt = dao.successTimes(destination.id, now - 3_600_000L) + extraSent,
+        cooldownSec = destination.cooldownSec,
+        lastSentAtMs = dao.lastSuccess(destination.id),
+        hourlyCap = destination.hourlyCap,
+    )
+
+    private suspend fun postpone(delivery: DeliveryEntity, at: Long, now: Long) {
+        dao.updateDelivery(
+            id = delivery.id,
+            status = "RETRY_WAIT",
+            attemptCount = delivery.attemptCount,
+            nextAttemptAt = at,
+            httpCode = delivery.lastHttpCode,
+            errorClass = delivery.lastErrorClass,
+            now = now,
+            ignoreAge = delivery.ignoreAge,
+        )
+    }
+
+    private suspend fun sendOne(
+        delivery: DeliveryEntity,
+        event: EventEntity,
+        destination: DestinationEntity,
+        now: Long,
+        summary: Boolean,
+    ): SendOutcome {
+        val prefs = settings.current()
+        if (!delivery.ignoreAge && !summary && Backoff.agedOut(event.postedAt, now)) {
+            mark(delivery, "DEAD", delivery.attemptCount, now, null, "aged", now)
+            return SendOutcome.DEAD
+        }
+        if (prefs.quietEnabled && !summary) {
+            val resume = quietResumeAt(now, prefs.quietStartMinute, prefs.quietEndMinute, ZoneId.systemDefault())
+            if (resume != null) {
+                postpone(delivery, resume, now)
+                return SendOutcome.RETRY
+            }
+        }
+        if (dao.claim(delivery.id, now) == 0 && !summary) return SendOutcome.RETRY
+        val body = try {
+            buildBody(event, delivery, destination, now, prefs.deviceName, prefs.excludeBody)
+        } catch (error: Exception) {
+            Log.w(TAG, "payload ${error.javaClass.simpleName}")
+            mark(delivery, "DEAD", delivery.attemptCount, now, null, "config", now)
+            return SendOutcome.DEAD
+        }
+        val timestamp = now / 1_000L
+        val stored = linkedMapOf<String, String>()
+        dao.headers(destination.id).forEach { header ->
+            val value = try {
+                secrets.decryptText(header.valueCipher)
+            } catch (_: Exception) {
+                ""
+            }
+            if (header.name.isNotBlank() && value.isNotBlank()) stored[header.name] = value
+        }
+        val signature = if (destination.hmacEnabled) {
+            val secret = destination.hmacSecretCipher?.let {
+                try {
+                    secrets.decryptText(it)
+                } catch (_: Exception) {
+                    ""
+                }
+            }.orEmpty()
+            if (secret.isBlank()) {
+                mark(delivery, "DEAD", delivery.attemptCount, now, null, "config", now)
+                return SendOutcome.DEAD
+            }
+            Signer.sign(secret, timestamp, body)
+        } else {
+            null
+        }
+        val headers = WebhookRequests.jsonHeaders(
+            key = null,
+            stored = stored,
+            eventId = event.id,
+            timestampSec = timestamp,
+            signature = signature,
+        )
+        val wire = client.send(destination.url, destination.method, body, headers, destination.timeoutMs)
+        dao.insertAttempt(
+            AttemptEntity(
+                id = Ulid.generate(now),
+                deliveryId = delivery.id,
+                at = now,
+                httpCode = wire.attempt.httpCode,
+                durationMs = wire.durationMs,
+                errorClass = wire.errorClass,
+                respSnippet = wire.snippet?.take(200),
+            ),
+        )
+        val outcome = Backoff.classify(wire.attempt)
+        val attempts = delivery.attemptCount + 1
+        val max = prefs.maxAttempts.coerceIn(1, Backoff.MAX_ATTEMPTS)
+        when (outcome) {
+            SendOutcome.SENT -> mark(delivery, "SENT", attempts, now, wire.attempt.httpCode, null, now)
+            SendOutcome.AUTH_PAUSE -> {
+                mark(delivery, "PAUSED", attempts, now, wire.attempt.httpCode, "auth", now)
+                dao.setPaused(destination.id, "auth")
+                dao.pauseQueue(destination.id, now)
+                alerts.auth()
+            }
+            SendOutcome.DEAD -> mark(delivery, "DEAD", attempts, now, wire.attempt.httpCode, wire.errorClass, now)
+            SendOutcome.RETRY -> {
+                if (attempts >= max) {
+                    mark(delivery, "DEAD", attempts, now, wire.attempt.httpCode, wire.errorClass, now)
+                    return SendOutcome.DEAD
+                }
+                val delay = Backoff.delayAfterFailure(attempts, wire.attempt.retryAfterMs, Math.random())
+                if (delay == null || (!delivery.ignoreAge && Backoff.delayExceedsBudget(event.postedAt, now, delay))) {
+                    mark(delivery, "DEAD", attempts, now, wire.attempt.httpCode, "aged", now)
+                    return SendOutcome.DEAD
+                }
+                mark(delivery, "RETRY_WAIT", attempts, now + delay, wire.attempt.httpCode, wire.errorClass, now)
+            }
+        }
+        return if (outcome == SendOutcome.RETRY && attempts >= max) SendOutcome.DEAD else outcome
+    }
+
+    private suspend fun sendSummary(destination: DestinationEntity, count: Int, now: Long): Boolean {
+        val eventId = Ulid.generate(now)
+        val bodyText = context.getString(R.string.summary_body, count)
+        val event = EventEntity(
+            id = eventId,
+            kind = "app_notification",
+            packageName = context.packageName,
+            appLabel = context.getString(R.string.app_name),
+            sbnKey = "summary",
+            conversationKey = "summary",
+            category = "",
+            channelId = "",
+            sender = context.getString(R.string.summary_title),
+            title = context.getString(R.string.summary_title),
+            bodyCipher = secrets.encryptText(bodyText),
+            bodyLen = bodyText.length,
+            postedAt = now,
+            capturedAt = now,
+            dedupeKey = "summary-$eventId",
+            otpDetected = false,
+            masked = false,
+            hiddenByOs = false,
+            truncated = false,
+            filterReason = null,
+        )
+        val delivery = DeliveryEntity(
+            id = Ulid.generate(now),
+            eventId = eventId,
+            ruleId = SUMMARY_RULE,
+            destinationId = destination.id,
+            status = "PENDING",
+            attemptCount = 0,
+            nextAttemptAt = now,
+            lastHttpCode = null,
+            lastErrorClass = null,
+            createdAt = now,
+            updatedAt = now,
+            ignoreAge = true,
+        )
+        if (!dao.insertFresh(event, listOf(delivery))) return false
+        return sendOne(delivery, event, destination, now, summary = true) == SendOutcome.SENT
+    }
+
+    private suspend fun buildBody(
+        event: EventEntity,
+        delivery: DeliveryEntity,
+        destination: DestinationEntity,
+        now: Long,
+        deviceName: String,
+        excludeBody: Boolean,
+    ): ByteArray {
+        val stored = when {
+            excludeBody -> ""
+            event.bodyCipher == null -> ""
+            else -> try {
+                secrets.decryptText(event.bodyCipher)
+            } catch (_: Exception) {
+                ""
+            }
+        }
+        val kind = when (event.kind) {
+            "sms" -> EventKind.SMS
+            "rcs" -> EventKind.RCS
+            else -> EventKind.APP
+        }
+        val input = PayloadInput(
+            eventId = event.id,
+            kind = kind,
+            packageName = event.packageName,
+            appLabel = event.appLabel,
+            category = event.category,
+            conversationKey = event.conversationKey,
+            sender = event.sender,
+            title = event.title,
+            body = stored,
+            bodyTruncated = event.truncated,
+            postedAtMs = event.postedAt,
+            capturedAtMs = event.capturedAt,
+            sentAtMs = now,
+            attempt = delivery.attemptCount + 1,
+            otpDetected = event.otpDetected,
+            masked = event.masked,
+            contentHiddenByOs = event.hiddenByOs,
+            ruleId = delivery.ruleId,
+            ruleName = dao.rule(delivery.ruleId)?.name ?: delivery.ruleId,
+            deviceName = deviceName.ifBlank { android.os.Build.MODEL ?: "android" },
+            appVersion = BuildConfig.VERSION_NAME,
+            androidSdk = android.os.Build.VERSION.SDK_INT,
+        )
+        val canonical = PayloadBuilder.build(input)
+        val template = destination.template
+        if (template.isNullOrBlank()) return canonical
+        val rendered = TemplateRenderer.render(
+            template,
+            mapOf(
+                "event.id" to event.id,
+                "event.kind" to event.kind,
+                "event.sender" to event.sender,
+                "event.title" to event.title,
+                "event.body" to stored,
+                "event.posted_at" to Instant.ofEpochMilli(event.postedAt).toString(),
+                "event.posted_at_ms" to event.postedAt.toString(),
+                "app.package" to event.packageName,
+                "app.label" to event.appLabel,
+                "flags.otp_detected" to event.otpDetected.toString(),
+                "flags.masked" to event.masked.toString(),
+                "rule.name" to input.ruleName,
+                "device.name" to input.deviceName,
+            ),
+            jsonEscape = TemplateRenderer.looksLikeJson(template),
+        )
+        return rendered.toByteArray(Charsets.UTF_8)
+    }
+
+    private suspend fun mark(
+        delivery: DeliveryEntity,
+        status: String,
+        attempts: Int,
+        nextAt: Long,
+        http: Int?,
+        errorClass: String?,
+        now: Long,
+    ) {
+        dao.updateDelivery(
+            id = delivery.id,
+            status = status,
+            attemptCount = attempts,
+            nextAttemptAt = nextAt,
+            httpCode = http,
+            errorClass = errorClass,
+            now = now,
+            ignoreAge = delivery.ignoreAge,
+        )
+    }
+
+    companion object {
+        const val SUMMARY_RULE = "__summary__"
+        private const val TAG = "NotiBridge"
+    }
+}
+
+fun quietResumeAt(nowMs: Long, startMinute: Int, endMinute: Int, zone: ZoneId): Long? {
+    if (startMinute == endMinute) return null
+    val now = Instant.ofEpochMilli(nowMs).atZone(zone)
+    val minute = now.hour * 60 + now.minute
+    val inside = if (startMinute < endMinute) {
+        minute in startMinute until endMinute
+    } else {
+        minute >= startMinute || minute < endMinute
+    }
+    if (!inside) return null
+    var end = now.toLocalDate().atStartOfDay(zone).plusMinutes(endMinute.toLong())
+    if (!end.toInstant().isAfter(Instant.ofEpochMilli(nowMs))) end = end.plusDays(1)
+    return end.toInstant().toEpochMilli()
+}
+
+class DeliveryWorker(
+    context: Context,
+    params: WorkerParameters,
+) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val app = applicationContext as? NotiBridgeApp ?: return Result.failure()
+        return try {
+            app.container.deliverer.run()
+            Result.success()
+        } catch (error: Exception) {
+            Log.w("NotiBridge", "drain ${error.javaClass.simpleName}")
+            Result.retry()
+        }
+    }
+}
