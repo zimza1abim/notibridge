@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -17,7 +18,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
@@ -27,11 +33,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
-import androidx.compose.foundation.isSystemInDarkTheme
+import app.notibridge.theme.LocalNbColors
 import app.notibridge.theme.NotiTheme
 import app.notibridge.ui.ActivityDetailScreen
 import app.notibridge.ui.ActivityScreen
@@ -46,6 +53,7 @@ import app.notibridge.ui.OnboardingScreen
 import app.notibridge.ui.RuleEditScreen
 import app.notibridge.ui.RulesScreen
 import app.notibridge.ui.Screen
+import app.notibridge.ui.ScreenStackSaver
 import app.notibridge.ui.SecureFlag
 import app.notibridge.ui.SettingsScreen
 
@@ -62,12 +70,13 @@ private fun BridgeRoot() {
     val context = LocalContext.current
     val view = LocalView.current
     val app = context.applicationContext as NotiBridgeApp
-    val settings by app.container.settings.flow.collectAsState(app.container.settings.current())
+    val settingsState by app.container.settings.flow.collectAsState(initial = null)
     val systemDark = isSystemInDarkTheme()
-    val dark = when (settings.theme) {
+    val effectiveTheme = settingsState?.theme ?: app.container.settings.current().theme
+    val dark = when (effectiveTheme) {
         "light" -> false
-        "system" -> systemDark
-        else -> true
+        "dark" -> true
+        else -> systemDark
     }
     val reduceMotion = remember {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
@@ -78,24 +87,39 @@ private fun BridgeRoot() {
         controller.isAppearanceLightStatusBars = !dark
         controller.isAppearanceLightNavigationBars = !dark
     }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
     NotiTheme(dark) {
-        val stack = remember {
+        val settings = settingsState
+        if (settings == null) {
+            Box(Modifier.fillMaxSize().background(LocalNbColors.current.paper))
+            return@NotiTheme
+        }
+        val stack = rememberSaveable(saver = ScreenStackSaver) {
             mutableStateListOf<Screen>(if (settings.onboardingDone) Screen.Home else Screen.Onboarding)
         }
-        val screen = stack.last()
-        val secure = screen is Screen.Activity || screen is Screen.ActivityDetail || screen is Screen.RuleEdit
-        SecureFlag(secure)
+        val screen = stack.lastOrNull() ?: Screen.Home
+        val popBack: () -> Unit = {
+            if (stack.size > 1) stack.removeAt(stack.lastIndex)
+        }
+        BackHandler(enabled = stack.size > 1, onBack = popBack)
+
+        val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+        LaunchedEffect(screen) {
+            if (screen == Screen.Home &&
+                Build.VERSION.SDK_INT >= 33 &&
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
+        SecureFlag(screen.requiresSecureFlag())
         AnimatedContent(
             targetState = screen,
-            modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(LocalNbColors.current.paper)
+                .windowInsetsPadding(WindowInsets.systemBars)
+                .imePadding(),
             transitionSpec = {
                 if (reduceMotion) {
                     fadeIn(tween(MotionTokens.FADE)) togetherWith fadeOut(tween(MotionTokens.FADE))
@@ -115,25 +139,25 @@ private fun BridgeRoot() {
                     onFinished = { stack.clear(); stack.add(Screen.Home) },
                 )
                 Screen.Home -> HomeScreen { stack.add(it) }
-                Screen.Activity -> ActivityScreen { stack.add(Screen.ActivityDetail(it)) }
-                is Screen.ActivityDetail -> ActivityDetailScreen(current.id) { stack.removeLastOrNull() }
-                Screen.Apps -> AppsScreen { stack.removeLastOrNull() }
+                Screen.Activity -> ActivityScreen(onOpen = { stack.add(Screen.ActivityDetail(it)) })
+                is Screen.ActivityDetail -> ActivityDetailScreen(current.id, onBack = popBack)
+                Screen.Apps -> AppsScreen(onBack = popBack)
                 Screen.Rules -> RulesScreen(
-                    onBack = { stack.removeLastOrNull() },
+                    onBack = popBack,
                     onEdit = { stack.add(Screen.RuleEdit(it)) },
                 )
-                is Screen.RuleEdit -> RuleEditScreen(current.id) { stack.removeLastOrNull() }
+                is Screen.RuleEdit -> RuleEditScreen(current.id, onBack = popBack)
                 Screen.Destinations -> DestinationsScreen(
-                    onBack = { stack.removeLastOrNull() },
+                    onBack = popBack,
                     onEdit = { stack.add(Screen.DestinationEdit(it)) },
                 )
-                is Screen.DestinationEdit -> DestinationEditScreen(current.id) { stack.removeLastOrNull() }
+                is Screen.DestinationEdit -> DestinationEditScreen(current.id, onBack = popBack)
                 Screen.Settings -> SettingsScreen(
-                    onBack = { stack.removeLastOrNull() },
+                    onBack = popBack,
                     onOpen = { stack.add(it) },
                 )
-                Screen.Diagnostics -> DiagnosticsScreen(onBack = { stack.removeLastOrNull() }, onOpen = { stack.add(it) })
-                Screen.License -> LicenseScreen { stack.removeLastOrNull() }
+                Screen.Diagnostics -> DiagnosticsScreen(onBack = popBack, onOpen = { stack.add(it) })
+                Screen.License -> LicenseScreen(onBack = popBack)
             }
         }
     }

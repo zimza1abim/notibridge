@@ -55,9 +55,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -100,7 +104,71 @@ sealed interface Screen {
     data object Settings : Screen
     data object Diagnostics : Screen
     data object License : Screen
+
+    /**
+     * FLAG_SECURE policy: protect every screen that can display notification bodies
+     * or webhook URLs / API keys / secret headers.
+     */
+    fun requiresSecureFlag(): Boolean = when (this) {
+        Activity,
+        is ActivityDetail,
+        is RuleEdit,
+        Destinations,
+        is DestinationEdit,
+        Onboarding,
+        -> true
+        Home,
+        Apps,
+        Rules,
+        Settings,
+        Diagnostics,
+        License,
+        -> false
+    }
+
+    fun encode(): String = when (this) {
+        Onboarding -> "onboarding"
+        Home -> "home"
+        Activity -> "activity"
+        is ActivityDetail -> "activity_detail:$id"
+        Apps -> "apps"
+        Rules -> "rules"
+        is RuleEdit -> "rule_edit:${id.orEmpty()}"
+        Destinations -> "destinations"
+        is DestinationEdit -> "destination_edit:${id.orEmpty()}"
+        Settings -> "settings"
+        Diagnostics -> "diagnostics"
+        License -> "license"
+    }
+
+    companion object {
+        fun decode(raw: String): Screen = when {
+            raw == "onboarding" -> Onboarding
+            raw == "home" -> Home
+            raw == "activity" -> Activity
+            raw.startsWith("activity_detail:") -> ActivityDetail(raw.removePrefix("activity_detail:"))
+            raw == "apps" -> Apps
+            raw == "rules" -> Rules
+            raw.startsWith("rule_edit:") -> RuleEdit(raw.removePrefix("rule_edit:").ifEmpty { null })
+            raw == "destinations" -> Destinations
+            raw.startsWith("destination_edit:") -> DestinationEdit(raw.removePrefix("destination_edit:").ifEmpty { null })
+            raw == "settings" -> Settings
+            raw == "diagnostics" -> Diagnostics
+            raw == "license" -> License
+            else -> Home
+        }
+    }
 }
+
+val ScreenStackSaver: Saver<SnapshotStateList<Screen>, Any> = listSaver(
+    save = { stateList -> stateList.map { it.encode() } },
+    restore = { saved ->
+        val decoded = saved.map { Screen.decode(it) }
+        mutableStateListOf<Screen>().apply {
+            if (decoded.isEmpty()) add(Screen.Home) else addAll(decoded)
+        }
+    },
+)
 
 @Composable
 fun SecureFlag(enabled: Boolean) {
