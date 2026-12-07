@@ -51,6 +51,17 @@ object NbTokens {
     val dangerLight = Color(0xFFA43F3F)
     val focusDark = Color(0xFFF3E27A)
     val focusLight = Color(0xFF161616)
+    val accentBorderLight = Color(0xFF161616)
+}
+
+object NbSpacing {
+    val xs = 4.dp
+    val sm = 8.dp
+    val md = 12.dp
+    val lg = 16.dp
+    val xl = 24.dp
+    val xxl = 32.dp
+    val screenHorizontal = 24.dp
 }
 
 @Immutable
@@ -67,6 +78,7 @@ data class NbColors(
     val yellow: Color,
     val mint: Color,
     val onAccent: Color,
+    val accentBorder: Color,
     val danger: Color,
     val focus: Color,
     val dark: Boolean,
@@ -85,6 +97,7 @@ fun darkNbColors() = NbColors(
     yellow = NbTokens.yellow,
     mint = NbTokens.mint,
     onAccent = NbTokens.onAccentDark,
+    accentBorder = NbTokens.yellow,
     danger = NbTokens.dangerDark,
     focus = NbTokens.focusDark,
     dark = true,
@@ -103,6 +116,7 @@ fun lightNbColors() = NbColors(
     yellow = NbTokens.yellow,
     mint = NbTokens.mint,
     onAccent = NbTokens.onAccentLight,
+    accentBorder = NbTokens.accentBorderLight,
     danger = NbTokens.dangerLight,
     focus = NbTokens.focusLight,
     dark = false,

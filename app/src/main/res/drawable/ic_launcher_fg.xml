@@ -4,7 +4,16 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Notification card outline -->
     <path
         android:fillColor="#F4F1EA"
-        android:pathData="M38,38h32v32h-32z" />
+        android:pathData="M30,36c0,-3.31 2.69,-6 6,-6h24c3.31,0 6,2.69 6,6v10h-6v-10H36v28h16v6H36c-3.31,0 -6,-2.69 -6,-6V36z" />
+    <!-- Bridge arrow in brand yellow -->
+    <path
+        android:fillColor="#F3E27A"
+        android:pathData="M46,51h22.5l-7.5,-7.5l4.24,-4.24L80,54l-14.76,14.74l-4.24,-4.24L68.5,57H46v-6z" />
+    <!-- Notification dot -->
+    <path
+        android:fillColor="#F3E27A"
+        android:pathData="M44,44m-3.5,0a3.5,3.5 0,1 1,7 0a3.5,3.5 0,1 1,-7 0" />
 </vector>
