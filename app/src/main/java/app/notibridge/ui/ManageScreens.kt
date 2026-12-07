@@ -56,6 +56,7 @@ import app.notibridge.core.PayloadBuilder
 import app.notibridge.core.PayloadInput
 import app.notibridge.core.Rule
 import app.notibridge.core.RuleEngine
+import app.notibridge.core.SafeRegex
 import app.notibridge.core.ScopeKind
 import app.notibridge.core.Signer
 import app.notibridge.core.TemplateRenderer
@@ -406,6 +407,7 @@ fun RuleEditScreen(id: String?, onBack: () -> Unit) {
         }
         val failText = stringResource(R.string.rules_test_fail)
         val okText = stringResource(R.string.rules_test_ok)
+        val badRegexText = stringResource(R.string.rules_bad_regex)
         TextLink(stringResource(R.string.rules_test)) {
             val draft = draftRule(id, name, enabled, priority, messaging, packages, otp, includeBody, stop, cooldown, batch, destinationId, groups)
             val hits = app.container.recent.snapshot().count { sample ->
@@ -425,6 +427,15 @@ fun RuleEditScreen(id: String?, onBack: () -> Unit) {
         }
         Spacer(Modifier.height(12.dp))
         NbButton(stringResource(R.string.rules_save)) {
+            val invalidRegex = groups.flatten().any { cond ->
+                (cond.op == Op.REGEX || cond.op == Op.NOT_REGEX) &&
+                    cond.value.isNotBlank() &&
+                    SafeRegex.validate(cond.value) != null
+            }
+            if (invalidRegex) {
+                testNote = badRegexText
+                return@NbButton
+            }
             scope.launch {
                 val draft = draftRule(id, name, enabled, priority, messaging, packages, otp, includeBody, stop, cooldown, batch, destinationId, groups)
                 app.container.db.dao().upsertRule(draft.toEntity())
