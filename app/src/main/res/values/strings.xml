@@ -3,6 +3,9 @@
 <resources>
     <string name="app_name">NotiBridge</string>
     <string name="back">Back</string>
+    <string name="action_show">Show</string>
+    <string name="action_hide">Hide</string>
+    <string name="action_cancel">Cancel</string>
 
     <string name="home_kicker">Forwarding</string>
     <string name="home_on">On</string>
