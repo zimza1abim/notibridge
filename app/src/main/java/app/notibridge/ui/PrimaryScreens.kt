@@ -1,5 +1,6 @@
 package app.notibridge.ui
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -607,6 +608,7 @@ internal fun openListenerSettings(context: Context) {
     context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
+@SuppressLint("BatteryLife") // Sideloaded personal utility; users explicitly opt in from Diagnostics to avoid Doze stalls.
 internal fun openBattery(context: Context) {
     val intent = Intent(
         Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,

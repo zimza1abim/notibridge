@@ -21,7 +21,7 @@ The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. Build outputs and 
 
 ## Install & First Run (3 steps)
 
-This app is sideloaded directly via APK.
+This app is sideloaded directly via APK (not distributed on Google Play). Because it is a sideloaded personal notification bridge, it declares `QUERY_ALL_PACKAGES` (to list installed apps the user can forward) and `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (so the user can optionally exempt NotiBridge from OEM Doze restrictions via Diagnostics).
 
 1. Install `app-debug.apk` and open NotiBridge.
 2. **Step 1 / 3 — Notification access**: Tap **Open notification access** and enable NotiBridge. On sideloaded installs, Android may require enabling **Allow restricted settings** from App info (top-right menu) first. Returning to NotiBridge advances to Step 2 automatically once access is granted.
