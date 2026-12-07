@@ -26,6 +26,8 @@
     <string name="home_error">Last error · %1$s</string>
     <string name="home_no_webhook_sub">Rules are active, but no webhook is set</string>
     <string name="home_no_webhook_error">No webhook configured. Add a webhook to forward notifications.</string>
+    <string name="home_no_active_rules_sub">Apps are turned on, but no rules are active</string>
+    <string name="home_no_active_rules_error">No active rules. Enable a rule so selected apps can forward notifications.</string>
 
     <string name="nav_dest">Webhook</string>
     <string name="nav_dest_sub">URL, key, headers</string>
@@ -188,7 +190,7 @@
     <string name="dest_timeout">Timeout (ms)</string>
     <string name="dest_delete">Delete webhook</string>
     <string name="dest_delete_confirm_title">Delete this webhook?</string>
-    <string name="dest_delete_confirm_body_count">%1$d rule(s) using this webhook will be disabled and detached. Pending deliveries for it will be cleared.</string>
+    <string name="dest_delete_confirm_body_count">%1$d rule(s) using this webhook will be detached and reattached when a new webhook is added. Pending deliveries for it will be cleared.</string>
     <string name="dest_delete_confirm_body_none">No rules currently use this webhook. Pending deliveries for it will be cleared.</string>
 
     <string name="settings_title">Settings</string>
@@ -241,6 +243,10 @@
     <string name="diag_none">None yet</string>
     <string name="diag_offline">Offline</string>
     <string name="diag_online">Online</string>
+    <string name="diag_webhook">Webhook</string>
+    <string name="diag_missing_webhook">Active rules have no connected webhook.</string>
+    <string name="diag_rules">Active rules</string>
+    <string name="diag_no_active_rules">Apps are enabled, but 0 rules are active.</string>
 
     <string name="notify_channel">Status</string>
     <string name="notify_auth_title">Key does not match</string>

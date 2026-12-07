@@ -212,6 +212,78 @@ class OnboardingDeliveryTest {
         assertTrue(hasMissingWebhook(listOf(activeRule.copy(destinationId = "missing")), listOf(dest)))
     }
 
+    @Test
+    fun deletingWebhookAndReaddingResumesActualPostDelivery() = runBlocking {
+        val dao = app.container.db.dao()
+        toggleApp(app, InstalledApp("com.example.readd", "ReaddApp"), enabled = true, role = "APP")
+        val firstDestId = saveDestination(
+            app = app,
+            id = null,
+            name = "Old Hook",
+            url = server.url("/old").toString(),
+            method = "POST",
+            enabled = true,
+            mode = "manual",
+            headerName = "X-Api-Key",
+            grokKey = "",
+            hmacOn = false,
+            hmacSecret = "",
+            hmacStored = false,
+            cooldown = "0",
+            cap = "60",
+            timeout = "5000",
+            template = "",
+            headers = emptyList(),
+            paused = null,
+        )
+        assertEquals(firstDestId, dao.rules().single().destinationId)
+
+        // Delete the only webhook.
+        val affected = dao.deleteDestinationAndDetachRules(firstDestId)
+        assertEquals(1, affected)
+        assertTrue(dao.rules().single().enabled)
+        assertEquals("", dao.rules().single().destinationId)
+        assertTrue(hasMissingWebhook(dao.rules(), dao.destinations()))
+
+        // Re-add a new webhook.
+        val newDestId = saveDestination(
+            app = app,
+            id = null,
+            name = "New Hook",
+            url = server.url("/resumed").toString(),
+            method = "POST",
+            enabled = true,
+            mode = "manual",
+            headerName = "X-Api-Key",
+            grokKey = "",
+            hmacOn = false,
+            hmacSecret = "",
+            hmacStored = false,
+            cooldown = "0",
+            cap = "60",
+            timeout = "5000",
+            template = "",
+            headers = emptyList(),
+            paused = null,
+        )
+        val reattached = dao.rules().single()
+        assertTrue(reattached.enabled)
+        assertEquals(newDestId, reattached.destinationId)
+        assertFalse(hasMissingWebhook(dao.rules(), dao.destinations()))
+
+        // Post a notification and confirm it is actually POSTed to the new webhook.
+        app.container.settings.setCaptureEnabled(true)
+        val listener = Robolectric.buildService(NotifListener::class.java).create().get()
+        listener.onNotificationPosted(notification("com.example.readd", "k-resumed", "Resumed after re-add", System.currentTimeMillis()))
+        listener.awaitIdle()
+
+        assertEquals(1, server.requestCount)
+        val request = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/resumed", request.path)
+        assertTrue(request.body.readUtf8().contains("Resumed after re-add"))
+    }
+
     private fun notification(pkg: String, key: String, text: String, postedAt: Long): StatusBarNotification {
         val notification = Notification.Builder(app, "messages")
             .setSmallIcon(android.R.drawable.stat_notify_chat)

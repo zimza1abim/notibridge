@@ -53,6 +53,7 @@ import app.notibridge.NotiBridgeApp
 import app.notibridge.R
 import app.notibridge.core.SafeRegex
 import app.notibridge.delivery.WebhookRequests
+import app.notibridge.storage.AppSelectionEntity
 import app.notibridge.storage.DeliveryEntity
 import app.notibridge.storage.DestinationEntity
 import app.notibridge.storage.EventEntity
@@ -86,9 +87,11 @@ fun HomeScreen(onOpen: (Screen) -> Unit) {
     val events by dao.observeEvents().collectAsState(emptyList())
     val destinations by dao.observeDestinations().collectAsState(emptyList())
     val rules by dao.observeRules().collectAsState(emptyList())
+    val apps by dao.observeApps().collectAsState(emptyList())
     val connected = settings.listenerConnected
     val on = settings.captureEnabled
     val missingWebhook = hasMissingWebhook(rules, destinations)
+    val noActiveRules = hasEnabledAppsWithoutActiveRules(apps, rules)
     var listenerOn by remember { mutableStateOf(listenerEnabled(context)) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -118,6 +121,7 @@ fun HomeScreen(onOpen: (Screen) -> Unit) {
         !on -> stringResource(R.string.home_paused)
         disconnected -> stringResource(R.string.home_lost_sub)
         missingWebhook -> stringResource(R.string.home_no_webhook_sub)
+        noActiveRules -> stringResource(R.string.home_no_active_rules_sub)
         else -> stringResource(R.string.home_reading)
     }
     val lastText = last?.let { stringResource(R.string.home_last, relativeTime(it, now)) }
@@ -125,6 +129,7 @@ fun HomeScreen(onOpen: (Screen) -> Unit) {
     val showError = dead != null && (last == null || dead!!.updatedAt > last!!)
     val errorText = when {
         missingWebhook -> stringResource(R.string.home_no_webhook_error)
+        noActiveRules -> stringResource(R.string.home_no_active_rules_error)
         showError -> {
             val reason = WebhookRequests.reason(dead!!.lastHttpCode, dead!!.lastErrorClass)
             val code = dead!!.lastHttpCode?.let { " ($it)" }.orEmpty()
@@ -138,11 +143,11 @@ fun HomeScreen(onOpen: (Screen) -> Unit) {
     } else {
         null
     }
-    val needsDiagnostics = disconnected || deadCount > 0 || showError || missingWebhook
+    val needsDiagnostics = disconnected || deadCount > 0 || showError || missingWebhook || noActiveRules
     HomePane(
         word = word,
-        activeHealthy = on && connected && listenerOn && !missingWebhook,
-        dangerStatus = disconnected || missingWebhook,
+        activeHealthy = on && connected && listenerOn && !missingWebhook && !noActiveRules,
+        dangerStatus = disconnected || missingWebhook || noActiveRules,
         sub = sub,
         on = on,
         onToggle = { enabled -> scope.launch { app.container.settings.setCaptureEnabled(enabled) } },
@@ -189,6 +194,11 @@ internal fun hasMissingWebhook(
     if (destIds.isEmpty()) return true
     return active.any { it.destinationId.isNotBlank() && it.destinationId !in destIds }
 }
+
+internal fun hasEnabledAppsWithoutActiveRules(
+    apps: List<AppSelectionEntity>,
+    rules: List<RuleEntity>,
+): Boolean = apps.any { it.enabled } && rules.none { it.enabled }
 
 @Composable
 fun OnboardingScreen(onFinished: () -> Unit) {

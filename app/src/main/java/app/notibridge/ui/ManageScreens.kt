@@ -1518,17 +1518,23 @@ fun DiagnosticsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit = {}) {
     val context = LocalContext.current
     val app = context.applicationContext as NotiBridgeApp
     val settings by app.container.settings.flow.collectAsState(app.container.settings.current())
-    val pending by app.container.db.dao().observePending().collectAsState(0)
+    val dao = app.container.db.dao()
+    val pending by dao.observePending().collectAsState(0)
+    val apps by dao.observeApps().collectAsState(emptyList())
+    val rules by dao.observeRules().collectAsState(emptyList())
+    val destinations by dao.observeDestinations().collectAsState(emptyList())
     var oldest by remember { mutableStateOf<Long?>(null) }
     var lastEvent by remember { mutableStateOf<Long?>(null) }
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(pending) {
-        oldest = app.container.db.dao().oldestQueuedAt()
-        lastEvent = app.container.db.dao().latestEventAt()
+        oldest = dao.oldestQueuedAt()
+        lastEvent = dao.latestEventAt()
     }
     val access = listenerEnabled(context)
     val battery = batteryFree(context)
     val online = remember { online(context) }
+    val missingWebhook = hasMissingWebhook(rules, destinations)
+    val noActiveRules = hasEnabledAppsWithoutActiveRules(apps, rules)
     Column(
         Modifier
             .fillMaxSize()
@@ -1555,6 +1561,22 @@ fun DiagnosticsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit = {}) {
         NbDivider()
         val lastText = lastEvent?.let { relativeTime(it) } ?: stringResource(R.string.diag_none)
         DiagLine(stringResource(R.string.diag_last), lastText, true) { onOpen(Screen.Activity) }
+        if (missingWebhook) {
+            NbDivider()
+            DiagLine(
+                stringResource(R.string.diag_webhook),
+                stringResource(R.string.diag_missing_webhook),
+                false,
+            ) { openWebhook(destinations, onOpen) }
+        }
+        if (noActiveRules) {
+            NbDivider()
+            DiagLine(
+                stringResource(R.string.diag_rules),
+                stringResource(R.string.diag_no_active_rules),
+                false,
+            ) { onOpen(Screen.Rules) }
+        }
         Spacer(Modifier.height(NbSpacing.lg))
         Text(stringResource(R.string.diag_types), color = colors.ink2, style = MaterialTheme.typography.bodyLarge)
         Spacer(Modifier.height(NbSpacing.md))
@@ -1567,6 +1589,9 @@ fun DiagnosticsScreen(onBack: () -> Unit, onOpen: (Screen) -> Unit = {}) {
                 appendLine("battery=$battery")
                 appendLine("network=$online")
                 appendLine("queue=$pending")
+                appendLine("enabledApps=${apps.count { it.enabled }}")
+                appendLine("activeRules=${rules.count { it.enabled }}")
+                appendLine("missingWebhook=$missingWebhook")
                 appendLine("sdk=${Build.VERSION.SDK_INT}")
             }
             val clipboard = context.getSystemService(ClipboardManager::class.java)

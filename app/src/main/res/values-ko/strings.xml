@@ -26,6 +26,8 @@
     <string name="home_error">최근 오류 · %1$s</string>
     <string name="home_no_webhook_sub">활성 규칙은 있지만 웹훅이 없어요</string>
     <string name="home_no_webhook_error">웹훅이 설정되지 않았어요. 알림을 전달하려면 웹훅을 추가하세요.</string>
+    <string name="home_no_active_rules_sub">켜진 앱은 있지만 활성 규칙이 없어요</string>
+    <string name="home_no_active_rules_error">활성 규칙이 0개예요. 선택한 앱 알림을 전달하려면 규칙을 켜세요.</string>
 
     <string name="nav_dest">웹훅</string>
     <string name="nav_dest_sub">URL, 키, 헤더</string>
@@ -188,7 +190,7 @@
     <string name="dest_timeout">타임아웃 (ms)</string>
     <string name="dest_delete">웹훅 삭제</string>
     <string name="dest_delete_confirm_title">이 웹훅을 삭제할까요?</string>
-    <string name="dest_delete_confirm_body_count">이 웹훅을 사용하는 규칙 %1$d개가 비활성화되고 연결이 해제됩니다. 대기 중인 전송도 함께 정리됩니다.</string>
+    <string name="dest_delete_confirm_body_count">이 웹훅을 사용하는 규칙 %1$d개의 연결이 해제됩니다. 새 웹훅을 추가하면 다시 연결되며, 대기 중인 전송은 함께 정리됩니다.</string>
     <string name="dest_delete_confirm_body_none">이 웹훅을 사용하는 규칙이 없어요. 대기 중인 전송이 있다면 함께 정리됩니다.</string>
 
     <string name="settings_title">설정</string>
@@ -241,6 +243,10 @@
     <string name="diag_none">아직 없음</string>
     <string name="diag_offline">오프라인</string>
     <string name="diag_online">온라인</string>
+    <string name="diag_webhook">웹훅</string>
+    <string name="diag_missing_webhook">활성 규칙에 연결된 웹훅이 없어요.</string>
+    <string name="diag_rules">활성 규칙</string>
+    <string name="diag_no_active_rules">켜진 앱은 있지만 활성 규칙이 0개예요.</string>
 
     <string name="notify_channel">상태 알림</string>
     <string name="notify_auth_title">웹훅 키가 일치하지 않아요</string>

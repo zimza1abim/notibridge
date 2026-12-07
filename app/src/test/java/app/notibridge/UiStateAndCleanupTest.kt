@@ -27,6 +27,7 @@ import app.notibridge.ui.decodeRuleMasks
 import app.notibridge.ui.encodeHeaderDrafts
 import app.notibridge.ui.encodeRuleGroups
 import app.notibridge.ui.encodeRuleMasks
+import app.notibridge.ui.hasEnabledAppsWithoutActiveRules
 import app.notibridge.ui.hasMissingWebhook
 import app.notibridge.ui.saveDestination
 import app.notibridge.ui.validateRuleRegexes
@@ -134,7 +135,7 @@ class UiStateAndCleanupTest {
     }
 
     @Test
-    fun deletingWebhookDisablesRulesClearsQueueAndPreventsDeadDeliveries() = runBlocking {
+    fun deletingWebhookDetachesRulesClearsQueueAndPreventsDeadDeliveries() = runBlocking {
         val dao = db.dao()
         settings.setCaptureEnabled(true)
         dao.upsertApp(AppSelectionEntity("com.example.chat", "Chat", true, "APP", 1_000L))
@@ -184,13 +185,14 @@ class UiStateAndCleanupTest {
         val affected = dao.deleteDestinationAndDetachRules("dest-del")
         assertEquals(1, affected)
 
-        // Rule must be disabled and detached, pending delivery cleared.
+        // Rule stays enabled with destinationId detached so re-adding a webhook resumes delivery; pending delivery cleared.
         val afterRule = dao.rule("rule-del")!!
-        assertFalse(afterRule.enabled)
+        assertTrue(afterRule.enabled)
         assertEquals("", afterRule.destinationId)
         assertTrue(dao.deliveriesFor("ev-1").isEmpty())
+        assertTrue(hasMissingWebhook(listOf(afterRule), dao.destinations()))
 
-        // Subsequent notification must NOT produce any delivery or DEAD row.
+        // Subsequent notification while no webhook exists must NOT produce any delivery or DEAD row.
         val scheduler = DrainScheduler(app).apply { testRunner = {} }
         val pipeline = Pipeline(dao, secrets, settings, scheduler, app.packageName, RecentRing(), CoreJson)
         pipeline.onPosted(
@@ -212,6 +214,19 @@ class UiStateAndCleanupTest {
             ),
         )
         assertTrue(dao.due(10_000L).isEmpty())
+    }
+
+    @Test
+    fun hasEnabledAppsWithoutActiveRulesWarnsOnlyWhenAppsEnabledAndZeroRulesActive() {
+        val enabledApp = AppSelectionEntity("com.example.a", "A", enabled = true, role = "APP", addedAt = 1L)
+        val disabledApp = AppSelectionEntity("com.example.b", "B", enabled = false, role = "APP", addedAt = 1L)
+        val enabledRule = rule("r-on", destinationId = "d1", enabled = true)
+        val disabledRule = rule("r-off", destinationId = "d1", enabled = false)
+
+        assertTrue(hasEnabledAppsWithoutActiveRules(listOf(enabledApp), emptyList()))
+        assertTrue(hasEnabledAppsWithoutActiveRules(listOf(enabledApp), listOf(disabledRule)))
+        assertFalse(hasEnabledAppsWithoutActiveRules(listOf(disabledApp), listOf(disabledRule)))
+        assertFalse(hasEnabledAppsWithoutActiveRules(listOf(enabledApp), listOf(enabledRule)))
     }
 
     @Test
