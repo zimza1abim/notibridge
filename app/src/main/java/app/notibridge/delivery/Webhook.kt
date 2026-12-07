@@ -219,6 +219,8 @@ class DrainScheduler(
     private val activeDrains = AtomicInteger(0)
     private val pendingImmediate = AtomicBoolean(false)
 
+    internal fun isDrainActive(): Boolean = activeDrains.get() > 0
+
     internal fun onDrainStart() {
         activeDrains.incrementAndGet()
     }

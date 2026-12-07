@@ -27,12 +27,19 @@ import app.notibridge.storage.EventEntity
 import app.notibridge.storage.SecretBox
 import app.notibridge.storage.SettingsStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class Deliverer(
     private val context: Context,
@@ -45,19 +52,24 @@ class Deliverer(
 ) {
     private val runMutex = Mutex()
 
-    suspend fun run() {
+    suspend fun run(budgetMs: Long = DEFAULT_RUN_BUDGET_MS) {
         runMutex.withLock {
             scheduler.onDrainStart()
+            val deadlineMs = System.currentTimeMillis() + budgetMs.coerceAtLeast(1L)
             try {
                 var lastProcessed: Int
+                var budgetHit = false
                 do {
-                    lastProcessed = runPass()
+                    val result = runPass(deadlineMs)
+                    lastProcessed = result.processed
+                    budgetHit = result.budgetHit
+                    if (budgetHit) break
                     val moreImmediate = lastProcessed > 0 && (dao.soonest()?.let { it <= System.currentTimeMillis() } == true)
                 } while (scheduler.consumePendingImmediate() || moreImmediate)
                 val soonest = dao.soonest()
                 if (soonest != null) {
                     val delay = (soonest - System.currentTimeMillis()).coerceAtLeast(0L)
-                    if (delay > 0L || lastProcessed > 0) {
+                    if (budgetHit || delay > 0L || lastProcessed > 0) {
                         scheduler.enqueueFollowUp(delay)
                     }
                 }
@@ -67,72 +79,106 @@ class Deliverer(
         }
     }
 
-    private suspend fun runPass(): Int {
+    private data class PassResult(
+        val processed: Int,
+        val budgetHit: Boolean,
+    )
+
+    private suspend fun runPass(deadlineMs: Long): PassResult {
         val now = System.currentTimeMillis()
         dao.recoverStuck(now - 120_000, now)
         val due = dao.due(now).sortedBy { delivery ->
-            // Posted order is applied after we load events. Keep a stable fallback.
             delivery.nextAttemptAt
         }
-        val events = LinkedHashMap<String, EventEntity>()
-        val destinations = LinkedHashMap<String, DestinationEntity>()
-        val ordered = due.mapNotNull { delivery ->
-            val event = events.getOrPut(delivery.eventId) { dao.event(delivery.eventId) ?: return@mapNotNull null }
+        val events = LinkedHashMap<String, EventEntity?>()
+        val destinations = LinkedHashMap<String, DestinationEntity?>()
+        val ordered = ArrayList<Triple<DeliveryEntity, EventEntity, DestinationEntity>>()
+        val processed = AtomicInteger(0)
+        val dead = AtomicInteger(0)
+        for (delivery in due) {
+            val event = if (events.containsKey(delivery.eventId)) {
+                events[delivery.eventId]
+            } else {
+                dao.event(delivery.eventId).also { events[delivery.eventId] = it }
+            } ?: continue
             val destination = destinations.getOrPut(delivery.destinationId) {
-                dao.destination(delivery.destinationId) ?: return@mapNotNull null
+                dao.destination(delivery.destinationId)
             }
-            if (!destination.enabled || destination.pausedReason != null) return@mapNotNull null
-            Triple(delivery, event, destination)
-        }.sortedBy { it.second.postedAt }
-
-        var dead = 0
-        var processed = 0
-        val held = LinkedHashMap<String, MutableList<Triple<DeliveryEntity, EventEntity, DestinationEntity>>>()
-        for ((delivery, event, destination) in ordered) {
-            val checkNow = System.currentTimeMillis()
-            val decision = hold(checkNow, destination)
-            if (!decision.send) {
-                if (decision.becauseCap) {
-                    held.getOrPut(destination.id) { mutableListOf() }.add(Triple(delivery, event, destination))
-                } else {
-                    val retryAt = decision.retryAtMs
-                    if (retryAt != null) {
-                        postpone(delivery, retryAt, checkNow)
-                        processed++
-                    }
-                }
+            if (destination == null) {
+                mark(delivery, "DEAD", delivery.attemptCount, now, null, "config", now)
+                processed.incrementAndGet()
+                dead.incrementAndGet()
                 continue
             }
-            val outcome = sendOne(delivery, event, destination, summary = false)
-            processed++
-            if (outcome == SendOutcome.DEAD) dead++
+            if (!destination.enabled || destination.pausedReason != null) continue
+            ordered.add(Triple(delivery, event, destination))
         }
-        for ((destinationId, rows) in held) {
-            val destination = rows.first().third
-            val hourStart = now - 3_600_000L
-            val already = dao.sentRuleSince(destinationId, SUMMARY_RULE, hourStart) > 0
-            if (SummaryPlanner.shouldEmit(rows.size, already) && sendSummary(destination, rows.size, now)) {
-                rows.forEach { (delivery, _, _) ->
-                    dao.updateDelivery(
-                        id = delivery.id,
-                        status = "SENT",
-                        attemptCount = delivery.attemptCount,
-                        nextAttemptAt = now,
-                        httpCode = null,
-                        errorClass = "summary",
-                        now = now,
-                        ignoreAge = delivery.ignoreAge,
-                    )
+        val byDestination = ordered
+            .sortedBy { it.second.postedAt }
+            .groupBy { it.third.id }
+
+        val budgetHit = AtomicBoolean(false)
+        val concurrency = Semaphore(MAX_CONCURRENT_DESTINATIONS)
+        coroutineScope {
+            for ((destinationId, items) in byDestination) {
+                launch(Dispatchers.IO) {
+                    concurrency.withPermit {
+                        val held = ArrayList<Triple<DeliveryEntity, EventEntity, DestinationEntity>>()
+                        for ((delivery, event, destination) in items) {
+                            if (System.currentTimeMillis() >= deadlineMs) {
+                                budgetHit.set(true)
+                                break
+                            }
+                            val checkNow = System.currentTimeMillis()
+                            val decision = hold(checkNow, destination)
+                            if (!decision.send) {
+                                if (decision.becauseCap) {
+                                    held.add(Triple(delivery, event, destination))
+                                } else {
+                                    val retryAt = decision.retryAtMs
+                                    if (retryAt != null) {
+                                        postpone(delivery, retryAt, checkNow)
+                                        processed.incrementAndGet()
+                                    }
+                                }
+                                continue
+                            }
+                            val outcome = sendOne(delivery, event, destination, summary = false)
+                            processed.incrementAndGet()
+                            if (outcome == SendOutcome.DEAD) dead.incrementAndGet()
+                            if (outcome == SendOutcome.AUTH_PAUSE) break
+                        }
+                        if (held.isNotEmpty()) {
+                            val dest = held.first().third
+                            val heldNow = System.currentTimeMillis()
+                            val hourStart = heldNow - 3_600_000L
+                            val already = dao.sentRuleSince(destinationId, SUMMARY_RULE, hourStart) > 0
+                            if (SummaryPlanner.shouldEmit(held.size, already) && sendSummary(dest, held.size, heldNow)) {
+                                held.forEach { (delivery, _, _) ->
+                                    dao.updateDelivery(
+                                        id = delivery.id,
+                                        status = "SENT",
+                                        attemptCount = delivery.attemptCount,
+                                        nextAttemptAt = heldNow,
+                                        httpCode = null,
+                                        errorClass = "summary",
+                                        now = heldNow,
+                                        ignoreAge = delivery.ignoreAge,
+                                    )
+                                }
+                            } else {
+                                val retryAt = heldNow + 60_000L
+                                held.forEach { (delivery, _, _) -> postpone(delivery, retryAt, heldNow) }
+                            }
+                            processed.addAndGet(held.size)
+                        }
+                    }
                 }
-                processed += rows.size
-            } else {
-                val retryAt = now + 60_000L
-                rows.forEach { (delivery, _, _) -> postpone(delivery, retryAt, now) }
-                processed += rows.size
             }
         }
-        if (dead > 0) alerts.dead(dead)
-        return processed
+        val deadCount = dead.get()
+        if (deadCount > 0) alerts.dead(deadCount)
+        return PassResult(processed.get(), budgetHit.get())
     }
 
     private suspend fun hold(
@@ -427,6 +473,9 @@ class Deliverer(
 
     companion object {
         const val SUMMARY_RULE = "__summary__"
+        const val MAX_CONCURRENT_DESTINATIONS = 4
+        const val DEFAULT_RUN_BUDGET_MS = 8 * 60_000L
+        const val IMMEDIATE_RUN_BUDGET_MS = 15_000L
         private const val TAG = "NotiBridge"
     }
 }

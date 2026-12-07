@@ -62,6 +62,9 @@ class Pipeline(
     @Volatile
     var observeFloorMs: Long = 0L
 
+    @Volatile
+    var immediateDrain: (() -> Unit)? = null
+
     suspend fun seedActive(raw: RawNotification) {
         if (raw.packageName == selfPackage) return
         if (Normalizer.skipReason(raw) != null) return
@@ -243,7 +246,14 @@ class Pipeline(
                 queued = true
             }
         }
-        if (queued) scheduler.enqueue(0)
+        if (queued) {
+            val fast = immediateDrain
+            if (fast != null && scheduler.testRunner == null) {
+                fast()
+            } else {
+                scheduler.enqueue(0)
+            }
+        }
     }
 
     private suspend fun insertFilteredEvent(

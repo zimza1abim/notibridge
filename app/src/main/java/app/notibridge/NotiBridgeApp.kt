@@ -20,9 +20,11 @@ import app.notibridge.storage.AppDb
 import app.notibridge.storage.SecretBox
 import app.notibridge.storage.SettingsStore
 import app.notibridge.storage.defaultSecretBox
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -109,6 +111,21 @@ open class NotiBridgeApp : Application(), Configuration.Provider {
                 scheduler = scheduler,
                 alerts = alerts,
             )
+            pipeline.immediateDrain = {
+                if (scheduler.isDrainActive()) {
+                    scheduler.enqueue(0L)
+                } else {
+                    scope.launch {
+                        try {
+                            deliverer.run(budgetMs = Deliverer.IMMEDIATE_RUN_BUDGET_MS)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            scheduler.enqueue(0L)
+                        }
+                    }
+                }
+            }
             return AppContainer(db, secrets, settings, http, scheduler, recent, alerts, pipeline, deliverer, webhook)
         }
     }
