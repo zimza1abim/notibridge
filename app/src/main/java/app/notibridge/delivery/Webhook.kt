@@ -1,7 +1,9 @@
 package app.notibridge.delivery
 
 import app.notibridge.core.AttemptResult
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -216,6 +218,9 @@ class DrainScheduler(
     @Volatile
     var testRunner: (() -> Unit)? = null
 
+    @Volatile
+    internal var delayedWorkLookup: (suspend (androidx.work.WorkManager) -> List<androidx.work.WorkInfo>?)? = null
+
     private val inlineRunning = AtomicBoolean(false)
     private val activeDrains = AtomicInteger(0)
     private val pendingImmediate = AtomicBoolean(false)
@@ -236,13 +241,21 @@ class DrainScheduler(
         }
     }
 
-    internal fun enqueueFollowUp(delayMs: Long) {
+    internal suspend fun enqueueFollowUp(delayMs: Long) {
         val clamped = delayMs.coerceAtLeast(0L)
         if (testRunner != null) {
             if (clamped == 0L) pendingImmediate.set(true)
             return
         }
-        enqueueWork(clamped, append = true)
+        if (clamped > 0L) {
+            val constraints = androidx.work.Constraints.Builder()
+                .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                .build()
+            val work = androidx.work.WorkManager.getInstance(context)
+            enqueueDelayedWorkSuspend(work, constraints, clamped)
+            return
+        }
+        enqueueWork(0L, append = true)
     }
 
     fun enqueue(delayMs: Long) {
@@ -306,45 +319,92 @@ class DrainScheduler(
         }
     }
 
+    private suspend fun enqueueDelayedWorkSuspend(
+        work: androidx.work.WorkManager,
+        constraints: androidx.work.Constraints,
+        delayMs: Long,
+    ) {
+        val existing = runCatching {
+            val override = delayedWorkLookup
+            if (override != null) {
+                override(work)
+            } else {
+                withTimeoutOrNull(DELAYED_LOOKUP_TIMEOUT_MS) {
+                    work.getWorkInfosForUniqueWorkFlow(DELAYED_NAME).first()
+                }
+            }
+        }.getOrNull()
+        applyDelayedWorkPolicy(work, constraints, delayMs, existing)
+    }
+
     private fun enqueueDelayedWork(
         work: androidx.work.WorkManager,
         constraints: androidx.work.Constraints,
         delayMs: Long,
     ) {
+        val existing = runCatching {
+            work.getWorkInfosForUniqueWork(DELAYED_NAME).get(DELAYED_LOOKUP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        }.getOrNull()
+        applyDelayedWorkPolicy(work, constraints, delayMs, existing)
+    }
+
+    private fun applyDelayedWorkPolicy(
+        work: androidx.work.WorkManager,
+        constraints: androidx.work.Constraints,
+        delayMs: Long,
+        existing: List<androidx.work.WorkInfo>?,
+    ) {
         val now = System.currentTimeMillis()
         val targetAt = now + delayMs
-        val existing = runCatching {
-            work.getWorkInfosForUniqueWork(DELAYED_NAME).get(200, TimeUnit.MILLISECONDS)
-        }.getOrNull().orEmpty()
-        val hasRunning = existing.any { it.state == androidx.work.WorkInfo.State.RUNNING }
-        val activePending = existing.filter {
-            it.state == androidx.work.WorkInfo.State.ENQUEUED || it.state == androidx.work.WorkInfo.State.BLOCKED
-        }
-        val policy = when {
-            hasRunning -> androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE
-            activePending.isNotEmpty() -> {
-                val earliestFromWm = activePending.minOfOrNull { info ->
-                    val next = info.nextScheduleTimeMillis
-                    if (next > 0L && next < Long.MAX_VALUE) next else Long.MAX_VALUE
-                } ?: Long.MAX_VALUE
-                val currentEarliest = minOf(scheduledDelayedAtMs.get(), earliestFromWm)
-                if (targetAt >= currentEarliest) {
-                    return
-                }
-                androidx.work.ExistingWorkPolicy.REPLACE
-            }
-            else -> androidx.work.ExistingWorkPolicy.REPLACE
-        }
+        val policy = chooseDelayedWorkPolicy(
+            existing = existing,
+            targetAt = targetAt,
+            trackedScheduledAt = scheduledDelayedAtMs.get(),
+        ) ?: return
         val request = androidx.work.OneTimeWorkRequestBuilder<DeliveryWorker>()
             .setConstraints(constraints)
             .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
             .build()
         work.enqueueUniqueWork(DELAYED_NAME, policy, request)
-        scheduledDelayedAtMs.set(targetAt)
+        if (policy == androidx.work.ExistingWorkPolicy.REPLACE) {
+            scheduledDelayedAtMs.set(targetAt)
+        } else {
+            scheduledDelayedAtMs.accumulateAndGet(targetAt, ::minOf)
+        }
     }
 
     companion object {
         const val NAME = "notibridge-drain"
         const val DELAYED_NAME = "notibridge-drain-delayed"
+        private const val DELAYED_LOOKUP_TIMEOUT_MS = 200L
+
+        internal fun chooseDelayedWorkPolicy(
+            existing: List<androidx.work.WorkInfo>?,
+            targetAt: Long,
+            trackedScheduledAt: Long,
+        ): androidx.work.ExistingWorkPolicy? {
+            if (existing == null) {
+                return androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE
+            }
+            val hasRunning = existing.any { it.state == androidx.work.WorkInfo.State.RUNNING }
+            if (hasRunning) {
+                return androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE
+            }
+            val activePending = existing.filter {
+                it.state == androidx.work.WorkInfo.State.ENQUEUED || it.state == androidx.work.WorkInfo.State.BLOCKED
+            }
+            if (activePending.isNotEmpty()) {
+                val earliestFromWm = activePending.minOfOrNull { info ->
+                    val next = info.nextScheduleTimeMillis
+                    if (next > 0L && next < Long.MAX_VALUE) next else Long.MAX_VALUE
+                } ?: Long.MAX_VALUE
+                val currentEarliest = minOf(trackedScheduledAt, earliestFromWm)
+                if (targetAt >= currentEarliest) {
+                    return null
+                }
+                return androidx.work.ExistingWorkPolicy.REPLACE
+            }
+            return androidx.work.ExistingWorkPolicy.REPLACE
+        }
     }
 }

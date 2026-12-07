@@ -2,6 +2,7 @@ package app.notibridge
 
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
+import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.testing.SynchronousExecutor
@@ -105,7 +106,7 @@ class DeliveryQueueAndSchedulingTest {
     }
 
     @Test
-    fun shorterRetryReplacesLongerPendingDelayWithoutBeingChainedBehindIt() {
+    fun shorterRetryReplacesLongerPendingDelayWithoutBeingChainedBehindIt() = runBlocking {
         val config = Configuration.Builder()
             .setExecutor(SynchronousExecutor())
             .build()
@@ -139,6 +140,40 @@ class DeliveryQueueAndSchedulingTest {
             .filter { it.state == WorkInfo.State.ENQUEUED }
         assertEquals(1, keptInfos.size)
         assertEquals(shortWork.id, keptInfos.single().id)
+    }
+
+    @Test
+    fun delayedRetryLookupFailureUsesAppendOrReplaceAndDoesNotCancelExistingWork() = runBlocking {
+        // Pure policy check: unknown lookup (null) must never REPLACE.
+        assertEquals(
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
+            DrainScheduler.chooseDelayedWorkPolicy(existing = null, targetAt = 10_000L, trackedScheduledAt = Long.MAX_VALUE),
+        )
+        assertEquals(
+            ExistingWorkPolicy.REPLACE,
+            DrainScheduler.chooseDelayedWorkPolicy(existing = emptyList(), targetAt = 10_000L, trackedScheduledAt = Long.MAX_VALUE),
+        )
+
+        val config = Configuration.Builder()
+            .setExecutor(SynchronousExecutor())
+            .build()
+        WorkManagerTestInitHelper.initializeTestWorkManager(app, config)
+        val workManager = WorkManager.getInstance(app)
+        val scheduler = DrainScheduler(app)
+
+        // Enqueue an initial delayed work item.
+        scheduler.enqueueFollowUp(TimeUnit.HOURS.toMillis(1))
+        val firstWork = workManager.getWorkInfosForUniqueWork(DrainScheduler.DELAYED_NAME).get()
+            .single { it.state == WorkInfo.State.ENQUEUED }
+
+        // Simulate lookup failure/timeout: must append safely instead of cancelling the existing work.
+        scheduler.delayedWorkLookup = { null }
+        scheduler.enqueueFollowUp(TimeUnit.SECONDS.toMillis(10))
+
+        val afterInfos = workManager.getWorkInfosForUniqueWork(DrainScheduler.DELAYED_NAME).get()
+        val firstAfter = afterInfos.first { it.id == firstWork.id }
+        assertNotEquals(WorkInfo.State.CANCELLED, firstAfter.state)
+        assertEquals(2, afterInfos.count { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED })
     }
 
     @Test
