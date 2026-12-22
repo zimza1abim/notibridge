@@ -104,16 +104,11 @@ class Pipeline(
     suspend fun onPosted(raw: RawNotification) {
         if (!settings.current().captureEnabled) return
         if (raw.packageName == selfPackage) return
-        val skip = Normalizer.skipReason(raw)
-        if (skip != null) {
-            filtered(raw.packageName, skip, 0)
-            return
-        }
+        // Neither case is logged: VPN-style status notifications update every second, which used to
+        // write hundreds of thousands of rows that no screen shows.
+        if (Normalizer.skipReason(raw) != null) return
         val allowed = dao.app(raw.packageName)
-        if (allowed == null || !allowed.enabled) {
-            filtered(raw.packageName, "not_allowed", Normalizer.singleBody(raw).length)
-            return
-        }
+        if (allowed == null || !allowed.enabled) return
         val storedMark = dao.watermark(raw.packageName, raw.sbnKey)
         val mark = storedMark?.let { Watermark(it.lastMessageTime, it.messageCount, it.lastContentHash) }
         val floor = if (observeFloorMs > 0L) (observeFloorMs - 5_000L).coerceAtLeast(0L) else 0L

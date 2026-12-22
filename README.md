@@ -48,7 +48,8 @@ NotiBridge listens to notifications through Android's notification listener, fil
 ## Highlights
 
 - 📨 **Any notification source**: SMS, RCS, and any installed app you turn on.
-- 🎯 **Rules**: conditions with AND/OR groups, OTP handling (mask, pass, or drop), custom masks, cooldowns, and per-rule routing.
+- 🙂 **Easy settings per app**: send everything or only some, and list the words to skip. No technical terms.
+- 🎯 **Expert rules**: conditions with AND/OR groups, OTP handling (mask, pass, or drop), custom masks, cooldowns, and per-rule routing.
 - 🔁 **Reliable delivery**: persistent queue, exponential backoff, idempotency keys, hourly caps, and quiet hours.
 - 🔐 **Signed requests**: optional HMAC-SHA256 signature on every delivery.
 - 🩺 **Diagnostics**: checks for notification access, listener connection, battery optimization, network, and the queue in one place.
@@ -110,9 +111,9 @@ The bottom bar has four tabs:
 
 | Tab | Purpose |
 |---|---|
-| **Home** | Forwarding status (`On` / `Off` / `Not connected`), a master switch, counters for **Today / Pending / Failed**, the last delivery time, error banners, and shortcuts to Webhook, Apps, and Rules. |
-| **Activity** | A timeline of sent, pending, failed, filtered, and duplicate events. Open an event to see each delivery attempt (time, HTTP code, latency, response snippet), reveal the body, or retry. |
-| **Apps** | Search installed apps, turn forwarding on or off, and set each app's type. |
+| **Home** | Forwarding status (`On` / `Off` / `Not connected`), a master switch, counters for **Today / Pending / Failed**, the last delivery time, error banners, and shortcuts to Webhook, Apps, and Notification settings. |
+| **Activity** | A timeline of sent, pending, failed, filtered, and duplicate events. Each entry shows the app, title, and message as they were sent. Open one to read the full text, see where it went, or retry; delivery attempts (time, HTTP code, latency, response snippet) are under technical details. |
+| **Apps** | Search installed apps, turn forwarding on or off, and set each app's type. Tap an app that is on to open its notification settings. |
 | **Settings** | Theme, body retention, retry count, body exclusion, quiet hours, import/export, diagnostics, and license info. |
 
 System back gestures and the top-bar back button work on every screen. Navigation state and form input survive rotation and theme changes.
@@ -182,7 +183,21 @@ The default body uses schema `notibridge/1`. You can replace it with a custom te
 
 ## Rules
 
-Turning on an app creates an **All of {app}** rule, with OTP codes masked by default. You can edit or add rules from **Home → Rules**.
+Turning on an app creates an **All of {app}** rule, with OTP codes masked by default. Tap the app in **Apps**, or open **Home → Notification settings**, to change it.
+
+### Easy settings
+
+| Question | Choices |
+|---|---|
+| **Which notifications?** | **Send all**, or **Send only some**: those with at least one word you add. |
+| **Any words to skip?** | Notifications with any of these words are not sent, even if they also have a word to send. |
+| **Where should we look for this word?** | Set per word: **Anywhere** (title, message, and sender name), **Title only**, or **Message only**. |
+| **What should we send?** | **Title and message**, or **Title only**. |
+| **If there is a verification code?** | Hide the code, do not send, or send as it is. |
+
+These choices are stored as ordinary rule conditions, so existing rules and backups keep working. A rule the easy settings cannot show opens in the expert settings instead, unchanged.
+
+### Expert settings
 
 | Setting | Behavior |
 |---|---|

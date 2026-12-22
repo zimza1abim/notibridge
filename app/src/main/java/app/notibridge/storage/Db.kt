@@ -198,6 +198,17 @@ data class EventStatusRow(
         sentCount > 0 -> "sent"
         else -> event.filterReason ?: "pending"
     }
+
+    companion object {
+        /** Same result as [resolvedKind], for one event whose deliveries are already loaded. */
+        fun kindOf(deliveries: List<DeliveryEntity>, filterReason: String?): String = when {
+            deliveries.any { it.status in setOf("PENDING", "RETRY_WAIT", "SENDING", "PAUSED") } -> "pending"
+            deliveries.any { it.status == "DEAD" } -> "failed"
+            deliveries.any { it.lastErrorClass == "summary" } -> "summary"
+            deliveries.any { it.status == "SENT" } -> "sent"
+            else -> filterReason ?: "pending"
+        }
+    }
 }
 
 data class RuleLastMatch(
@@ -453,6 +464,9 @@ abstract class BridgeDao {
 
     @Query("SELECT * FROM filtered_log ORDER BY at DESC LIMIT 100")
     abstract fun observeFiltered(): Flow<List<FilteredLogEntity>>
+
+    @Query("SELECT * FROM filtered_log WHERE reason = 'duplicate' ORDER BY at DESC LIMIT 100")
+    abstract fun observeDuplicates(): Flow<List<FilteredLogEntity>>
 
     @Query("SELECT * FROM delivery WHERE eventId = :eventId")
     abstract suspend fun deliveriesFor(eventId: String): List<DeliveryEntity>

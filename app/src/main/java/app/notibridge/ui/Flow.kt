@@ -65,6 +65,8 @@ data class PickRow(
     val enabled: Boolean,
     val caption: String,
     val icon: ImageBitmap? = null,
+    /** What this app forwards. When set, tapping the row opens its settings and only the switch toggles it. */
+    val summary: String? = null,
 )
 
 @Composable
@@ -116,6 +118,7 @@ fun AppPickBody(
     loading: Boolean = false,
     onToggle: (PickRow, Boolean) -> Unit,
     onPickRole: (PickRow) -> Unit,
+    onConfigure: (PickRow) -> Unit = {},
     showBack: Boolean,
     onBack: () -> Unit,
     doneLabel: String?,
@@ -161,10 +164,19 @@ fun AppPickBody(
                         Modifier
                             .fillMaxWidth()
                             .heightIn(min = 56.dp)
-                            .toggleable(
-                                value = item.enabled,
-                                role = Role.Switch,
-                                onValueChange = { next -> onToggle(item, next) },
+                            .then(
+                                if (item.summary != null) {
+                                    Modifier.clickable(
+                                        role = Role.Button,
+                                        onClickLabel = stringResource(R.string.apps_configure),
+                                    ) { onConfigure(item) }
+                                } else {
+                                    Modifier.toggleable(
+                                        value = item.enabled,
+                                        role = Role.Switch,
+                                        onValueChange = { next -> onToggle(item, next) },
+                                    )
+                                },
                             )
                             .padding(vertical = NbSpacing.md),
                         verticalAlignment = Alignment.CenterVertically,
@@ -188,8 +200,8 @@ fun AppPickBody(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                item.caption,
-                                color = colors.ink3,
+                                if (item.summary != null) "${item.summary} ›" else item.caption,
+                                color = if (item.summary != null) colors.ink2 else colors.ink3,
                                 style = MaterialTheme.typography.labelSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -204,7 +216,14 @@ fun AppPickBody(
                                 .clip(RoundedCornerShape(percent = 50))
                                 .clickable(role = Role.Button, onClickLabel = roleText) { onPickRole(item) },
                         )
-                        NbSwitch(item.enabled, onCheckedChange = null)
+                        NbSwitch(
+                            item.enabled,
+                            onCheckedChange = if (item.summary != null) {
+                                { next -> onToggle(item, next) }
+                            } else {
+                                null
+                            },
+                        )
                     }
                     if (index != rows.lastIndex) NbDivider()
                 }
