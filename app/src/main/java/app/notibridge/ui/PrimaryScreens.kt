@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.items
 import app.notibridge.theme.NbRadius
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,9 +28,20 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.Dp
+import androidx.core.graphics.drawable.toBitmap
+import app.notibridge.capture.NotifListener
+import app.notibridge.core.OtpMasker
+import app.notibridge.delivery.hidesCodes
+import java.time.format.FormatStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -71,6 +81,11 @@ import app.notibridge.theme.LocalNbColors
 import app.notibridge.theme.NbSpacing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -271,8 +286,10 @@ fun OnboardingScreen(onFinished: () -> Unit) {
 
 data class TimelineRow(
     val id: String,
+    val packageName: String,
     val app: String,
     val sender: String,
+    val title: String,
     val body: String,
     val at: Long,
     val kind: String,
@@ -284,21 +301,12 @@ fun ActivityScreen(onBack: () -> Unit = {}, onOpen: (String) -> Unit) {
     val colors = LocalNbColors.current
     val context = LocalContext.current
     val app = context.applicationContext as NotiBridgeApp
-    val eventRows by app.container.db.dao().observeEventsWithStatus().collectAsState(emptyList())
-    val filtered by app.container.db.dao().observeFiltered().collectAsState(emptyList())
-    var rows by remember { mutableStateOf<List<TimelineRow>>(emptyList()) }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(60_000L)
-            now = System.currentTimeMillis()
-        }
-    }
-    LaunchedEffect(eventRows, filtered) {
-        rows = withContext(Dispatchers.Default) {
-            buildRows(app, eventRows, filtered)
-        }
-    }
+    val dao = app.container.db.dao()
+    val rows by remember(dao) {
+        latestRows(dao.observeEventsWithStatus(), dao.observeDuplicates()) { events, duplicates ->
+            buildRows(app, events, duplicates)
+        }.flowOn(Dispatchers.Default)
+    }.collectAsState(null)
     Column(
         Modifier
             .fillMaxSize()
@@ -306,7 +314,12 @@ fun ActivityScreen(onBack: () -> Unit = {}, onOpen: (String) -> Unit) {
             .padding(horizontal = NbSpacing.screenHorizontal),
     ) {
         NbTopBar(title = stringResource(R.string.activity_title), onBack = onBack)
-        if (rows.isEmpty()) {
+        val shown = rows
+        if (shown == null) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = colors.ink)
+            }
+        } else if (shown.isEmpty()) {
             Spacer(Modifier.height(NbSpacing.md))
             EmptyCard(
                 title = stringResource(R.string.activity_empty_title),
@@ -314,8 +327,10 @@ fun ActivityScreen(onBack: () -> Unit = {}, onOpen: (String) -> Unit) {
             )
         } else {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NbSpacing.sm)) {
-                items(rows, key = { row -> row.id }) { row ->
-                    ActivityRow(row, now) { row.eventId?.let(onOpen) }
+                itemsIndexed(shown, key = { _, row -> row.id }) { index, row ->
+                    val day = dayOf(row.at)
+                    if (index == 0 || dayOf(shown[index - 1].at) != day) SectionLabel(dayLabel(day))
+                    ActivityRow(row) { row.eventId?.let(onOpen) }
                 }
                 item { Spacer(Modifier.height(NbSpacing.lg)) }
             }
@@ -338,56 +353,108 @@ fun EmptyCard(title: String?, body: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ActivityRow(row: TimelineRow, now: Long, onClick: () -> Unit) {
+internal fun ActivityRow(row: TimelineRow, onClick: () -> Unit) {
     val colors = LocalNbColors.current
-    val bodyText = when (row.kind) {
-        "duplicate" -> stringResource(R.string.activity_dup_line)
-        "otp_drop", "no_match", "no_destination", "destination_disabled", "not_allowed" -> stringResource(R.string.activity_filtered_line)
-        else -> row.body
-    }
-    val muted = row.kind != "sent" && row.kind != "failed" && row.kind != "pending"
     NbCard(
         onClick = if (row.eventId != null) onClick else null,
-        onClickLabel = row.sender.ifBlank { row.app },
+        onClickLabel = stringResource(R.string.activity_detail),
         contentPadding = PaddingValues(NbSpacing.lg),
     ) {
-        Row(verticalAlignment = Alignment.Top) {
-            NbAvatar(row.app, size = 40.dp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AppIcon(row.packageName, row.app, size = 36.dp)
             Spacer(Modifier.width(NbSpacing.md))
             Column(Modifier.weight(1f).padding(end = NbSpacing.sm)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        row.app,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.ink3,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Text(" · " + relativeTime(row.at, now), style = MaterialTheme.typography.labelSmall, color = colors.ink3, maxLines = 1)
-                }
-                Spacer(Modifier.height(2.dp))
                 Text(
-                    row.sender.ifBlank { row.app },
+                    row.app,
                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (muted) colors.ink2 else colors.ink,
+                    color = colors.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (bodyText.isNotBlank()) {
-                    Text(
-                        bodyText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.ink2,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(clockTime(row.at), style = MaterialTheme.typography.labelSmall, color = colors.ink3)
             }
             StatusChip(row.kind)
         }
+        Spacer(Modifier.height(NbSpacing.md))
+        MessageLines(row.sender, row.title, row.body, maxBodyLines = 3)
+        notSentReason(row.kind)?.let {
+            if (row.title.isNotBlank()) Spacer(Modifier.height(NbSpacing.xs))
+            Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.ink3)
+        }
     }
 }
+
+/** Labelled sender, title and message. The sender is left out when it only repeats the title. */
+@Composable
+private fun MessageLines(sender: String, title: String, body: String, maxBodyLines: Int = Int.MAX_VALUE) {
+    if (sender.isNotBlank() && sender != title) LabelledLine(stringResource(R.string.activity_label_sender), sender, 1)
+    if (title.isNotBlank()) LabelledLine(stringResource(R.string.activity_label_title), title, if (maxBodyLines == Int.MAX_VALUE) maxBodyLines else 1)
+    if (body.isNotBlank()) LabelledLine(stringResource(R.string.activity_label_body), body, maxBodyLines)
+}
+
+@Composable
+private fun LabelledLine(label: String, text: String, maxLines: Int) {
+    val colors = LocalNbColors.current
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.ink3,
+            modifier = Modifier.width(76.dp),
+        )
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.ink,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun AppIcon(packageName: String, label: String, size: Dp) {
+    val context = LocalContext.current
+    var icon by remember(packageName) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(packageName) {
+        icon = withContext(Dispatchers.IO) {
+            runCatching {
+                context.packageManager.getApplicationIcon(packageName).toBitmap(width = 96, height = 96).asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    val image = icon
+    if (image == null) {
+        NbAvatar(label, size = size)
+    } else {
+        Image(image, contentDescription = null, modifier = Modifier.size(size).clip(RoundedCornerShape(NbRadius.sm)))
+    }
+}
+
+/** Why a notification was not forwarded as it is, or null when it was (or still will be). */
+@Composable
+private fun notSentReason(kind: String): String? = when (kind) {
+    "sent", "pending", "failed" -> null
+    "summary" -> stringResource(R.string.activity_summary_line)
+    "duplicate" -> stringResource(R.string.activity_dup_line)
+    "otp_drop" -> stringResource(R.string.activity_otp_line)
+    "no_destination" -> stringResource(R.string.activity_no_dest_line)
+    "destination_disabled" -> stringResource(R.string.activity_dest_off_line)
+    else -> stringResource(R.string.activity_filtered_line)
+}
+
+private fun dayOf(at: Long): LocalDate = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate()
+
+@Composable
+private fun dayLabel(day: LocalDate): String = when (day) {
+    LocalDate.now() -> stringResource(R.string.home_today)
+    LocalDate.now().minusDays(1) -> stringResource(R.string.time_yesterday)
+    else -> day.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG))
+}
+
+private fun clockTime(at: Long): String =
+    Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))
 
 @Composable
 private fun StatusChip(kind: String) {
@@ -427,21 +494,21 @@ fun ActivityDetailScreen(id: String, onBack: () -> Unit) {
     val app = context.applicationContext as NotiBridgeApp
     val scope = rememberCoroutineScope()
     var event by remember(id) { mutableStateOf<EventEntity?>(null) }
-    val deliveries by app.container.db.dao().observeDeliveriesFor(id).collectAsState(emptyList())
+    val loadedDeliveries by remember(id) { app.container.db.dao().observeDeliveriesFor(id) }
+        .collectAsState<List<DeliveryEntity>?, List<DeliveryEntity>?>(null)
+    val deliveries = loadedDeliveries.orEmpty()
     val destinations by app.container.db.dao().observeDestinations().collectAsState(emptyList())
-    var revealed by rememberSaveable(id) { mutableStateOf(false) }
     var body by remember(id) { mutableStateOf("") }
+    var hideCodes by remember(id) { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(id) {
         event = app.container.db.dao().event(id)
     }
-    LaunchedEffect(event?.bodyCipher, revealed) {
-        val cipher = event?.bodyCipher
-        body = if (!revealed || cipher == null) {
-            ""
-        } else {
-            withContext(Dispatchers.Default) {
-                runCatching { app.container.secrets.decryptText(cipher) }.getOrDefault("")
-            }
+    val first = deliveries.firstOrNull()
+    LaunchedEffect(event, first?.id) {
+        val current = event ?: return@LaunchedEffect
+        hideCodes = first != null && hidesCodes(app.container.db.dao().rule(first.ruleId), first.masked)
+        body = withContext(Dispatchers.Default) {
+            current.bodyCipher?.let { runCatching { app.container.secrets.decryptText(it) }.getOrNull() }.orEmpty()
         }
     }
     Column(
@@ -453,41 +520,29 @@ fun ActivityDetailScreen(id: String, onBack: () -> Unit) {
     ) {
         NbTopBar(title = stringResource(R.string.activity_detail), onBack = onBack)
         val current = event ?: return@Column
+        if (loadedDeliveries == null) return@Column
         Spacer(Modifier.height(NbSpacing.xs))
-        NbCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                NbAvatar(current.appLabel, size = 44.dp)
-                Spacer(Modifier.width(NbSpacing.md))
-                Column(Modifier.weight(1f)) {
-                    Text(current.appLabel, style = MaterialTheme.typography.labelSmall, color = colors.ink3)
-                    Text(current.sender.ifBlank { current.title }, style = MaterialTheme.typography.titleLarge, color = colors.ink)
-                }
-            }
-            Spacer(Modifier.height(NbSpacing.lg))
-            if (revealed) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(colors.subtle, RoundedCornerShape(NbRadius.md))
-                        .padding(NbSpacing.lg),
-                ) {
-                    if (current.bodyCipher == null && current.bodyLen > 0) {
-                        Text(stringResource(R.string.activity_body_expired), style = MaterialTheme.typography.bodyLarge, color = colors.ink3)
-                    } else {
-                        Text(body, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-                    }
-                }
-                Spacer(Modifier.height(NbSpacing.md))
-                NbOutlinedButton(stringResource(R.string.activity_hide)) { revealed = false }
-            } else {
-                NbOutlinedButton(stringResource(R.string.activity_reveal)) { revealed = true }
-            }
-        }
+        val kind = EventStatusRow.kindOf(deliveries, current.filterReason)
+        ActivityMessageCard(
+            packageName = current.packageName,
+            app = current.appLabel,
+            at = current.postedAt,
+            kind = kind,
+            sender = shownText(current.sender, current, body, hideCodes ?: current.masked),
+            title = shownText(current.title, current, body, hideCodes ?: current.masked),
+            body = body,
+            bodyNote = when {
+                current.bodyLen == 0 -> stringResource(R.string.activity_body_none)
+                current.bodyCipher != null -> null
+                current.filterReason != null -> stringResource(R.string.activity_body_not_kept)
+                else -> stringResource(R.string.activity_body_expired)
+            },
+        )
         if (deliveries.isNotEmpty()) {
             SectionLabel(stringResource(R.string.activity_attempts))
             NbGroup {
                 deliveries.forEachIndexed { index, delivery ->
-                    AttemptBlock(delivery)
+                    AttemptBlock(delivery, destinations.firstOrNull { it.id == delivery.destinationId }?.name.orEmpty())
                     if (index != deliveries.lastIndex) NbDivider()
                 }
             }
@@ -539,21 +594,65 @@ fun ActivityDetailScreen(id: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun AttemptBlock(delivery: DeliveryEntity) {
+internal fun ActivityMessageCard(
+    packageName: String,
+    app: String,
+    at: Long,
+    kind: String,
+    sender: String,
+    title: String,
+    body: String,
+    bodyNote: String?,
+) {
     val colors = LocalNbColors.current
+    NbCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AppIcon(packageName, app, size = 44.dp)
+            Spacer(Modifier.width(NbSpacing.md))
+            Column(Modifier.weight(1f).padding(end = NbSpacing.sm)) {
+                Text(app, style = MaterialTheme.typography.titleLarge, color = colors.ink)
+                Text("${dayLabel(dayOf(at))} ${clockTime(at)}", style = MaterialTheme.typography.labelSmall, color = colors.ink3)
+            }
+            StatusChip(kind)
+        }
+        notSentReason(kind)?.let {
+            Spacer(Modifier.height(NbSpacing.md))
+            Text(it, style = MaterialTheme.typography.bodyLarge, color = colors.ink2)
+        }
+        Spacer(Modifier.height(NbSpacing.lg))
+        NbDivider()
+        Spacer(Modifier.height(NbSpacing.md))
+        SelectionContainer {
+            Column { MessageLines(sender, title, body) }
+        }
+        if (bodyNote != null) {
+            Spacer(Modifier.height(NbSpacing.sm))
+            Text(bodyNote, style = MaterialTheme.typography.bodyMedium, color = colors.ink3)
+        }
+    }
+}
+
+@Composable
+private fun AttemptBlock(delivery: DeliveryEntity, destination: String) {
+    val colors = LocalNbColors.current
+    var open by rememberSaveable(delivery.id) { mutableStateOf(false) }
     val attempts by (LocalContext.current.applicationContext as NotiBridgeApp)
         .container.db.dao().observeAttempts(delivery.id).collectAsState(emptyList())
     val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm:ss") }
     val zone = remember { ZoneId.systemDefault() }
     Column(Modifier.padding(horizontal = LocalGroupInset.current, vertical = NbSpacing.md)) {
         val summary = WebhookRequests.reason(delivery.lastHttpCode, delivery.lastErrorClass)
+        if (destination.isNotBlank()) {
+            Text(destination, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+            Spacer(Modifier.height(NbSpacing.sm))
+        }
         val statusLine = when (delivery.status) {
             "SENT" -> stringResource(R.string.chip_sent)
             "DEAD" -> "${stringResource(R.string.status_failed)} · $summary"
             else -> stringResource(R.string.status_pending)
         }
         NbChip(
-            statusLine + (delivery.lastHttpCode?.let { " ($it)" }.orEmpty()),
+            statusLine,
             when (delivery.status) {
                 "SENT" -> Tone.Success
                 "DEAD" -> Tone.Danger
@@ -561,7 +660,8 @@ private fun AttemptBlock(delivery: DeliveryEntity) {
             },
         )
         Spacer(Modifier.height(NbSpacing.sm))
-        attempts.forEach { attempt ->
+        TextLink(stringResource(if (open) R.string.activity_attempts_hide else R.string.activity_attempts_show)) { open = !open }
+        if (open) attempts.forEach { attempt ->
             val atStr = Instant.ofEpochMilli(attempt.at).atZone(zone).format(timeFormatter)
             val detail = listOfNotNull(
                 atStr,
@@ -584,36 +684,46 @@ private fun AttemptBlock(delivery: DeliveryEntity) {
 
 private const val ACTIVITY_PREVIEW_MAX_CHARS = 240
 
+/**
+ * Always finishes the list it is building before starting on newer data. Restarting on every change
+ * left the screen empty for good when changes came faster than a list could be decrypted.
+ */
+internal fun <A, B, R> latestRows(first: Flow<A>, second: Flow<B>, build: suspend (A, B) -> R): Flow<R> =
+    combine(first, second) { a, b -> a to b }.conflate().map { (a, b) -> build(a, b) }
+
+/** Title or sender as it was forwarded: codes stay hidden here when they were hidden in the message sent. */
+internal fun shownText(text: String, event: EventEntity, body: String, hideCodes: Boolean): String =
+    if (hideCodes) OtpMasker.mask(text, "${event.title}\n${event.sender}\n$body") else text
+
 private fun buildRows(
     app: NotiBridgeApp,
     eventRows: List<EventStatusRow>,
-    filtered: List<FilteredLogEntity>,
+    duplicates: List<FilteredLogEntity>,
 ): List<TimelineRow> {
     val fromEvents = eventRows.map { row ->
         val event = row.event
-        val body = if (event.filterReason != null) {
-            ""
-        } else {
-            event.bodyCipher
-                ?.let { runCatching { app.container.secrets.decryptText(it) }.getOrNull() }
-                ?.let { SafeRegex.clipSafely(it, ACTIVITY_PREVIEW_MAX_CHARS) }
-                .orEmpty()
-        }
+        val body = event.bodyCipher
+            ?.let { runCatching { app.container.secrets.decryptText(it) }.getOrNull() }
+            .orEmpty()
         TimelineRow(
             id = event.id,
+            packageName = event.packageName,
             app = event.appLabel,
-            sender = event.sender,
-            body = body,
+            sender = shownText(event.sender, event, body, event.masked),
+            title = shownText(event.title, event, body, event.masked),
+            body = SafeRegex.clipSafely(body, ACTIVITY_PREVIEW_MAX_CHARS),
             at = event.postedAt,
             kind = row.resolvedKind(),
             eventId = event.id,
         )
     }
-    val dups = filtered.filter { it.reason == "duplicate" }.map {
+    val dups = duplicates.map {
         TimelineRow(
             id = it.id,
-            app = it.packageName,
+            packageName = it.packageName,
+            app = NotifListener.resolveAppLabel(app.packageManager, it.packageName),
             sender = "",
+            title = "",
             body = "",
             at = it.at,
             kind = "duplicate",

@@ -91,6 +91,7 @@ import app.notibridge.core.RuleEngine
 import app.notibridge.core.SafeRegex
 import app.notibridge.core.ScopeKind
 import app.notibridge.core.Signer
+import app.notibridge.core.SimpleFilter
 import app.notibridge.core.TemplateRenderer
 import app.notibridge.core.Ulid
 import app.notibridge.delivery.WebhookRequests
@@ -130,10 +131,18 @@ fun AppsScreen(
     showBack: Boolean = true,
     onDone: (() -> Unit)? = null,
     onBack: () -> Unit = {},
+    /** Opens one rule, or the rule list when an app has several. Null hides per-app settings (onboarding). */
+    onOpenRule: ((String?) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as NotiBridgeApp
     val scope = rememberCoroutineScope()
+    val ruleRows by app.container.db.dao().observeRules().collectAsState(emptyList())
+    val rulesByPackage = remember(ruleRows) {
+        ruleRows.mapNotNull { it.toCoreOrNull(CoreJson) }
+            .flatMap { rule -> rule.scopePackages.distinct().map { it to rule } }
+            .groupBy({ it.first }, { it.second })
+    }
     val selected by app.container.db.dao().observeApps().collectAsState(emptyList())
     var query by rememberSaveable { mutableStateOf("") }
     var installed by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
@@ -170,6 +179,16 @@ fun AppsScreen(
                 else -> item.packageName
             },
             icon = item.icon,
+            summary = if (onOpenRule == null || row?.enabled != true) {
+                null
+            } else {
+                val mine = rulesByPackage[item.packageName].orEmpty()
+                when (mine.size) {
+                    0 -> stringResource(R.string.easy_sum_off)
+                    1 -> ruleSummary(mine.single())
+                    else -> stringResource(R.string.easy_sum_many, mine.size)
+                }
+            },
         )
     }
     AppPickBody(
@@ -184,6 +203,17 @@ fun AppsScreen(
             scope.launch { toggleApp(app, InstalledApp(row.packageName, row.label), next, row.role) }
         },
         onPickRole = { row -> rolePickerFor = row },
+        onConfigure = { row ->
+            scope.launch {
+                val dao = app.container.db.dao()
+                // An app that is on can have lost its rule; turning it on again recreates the default one.
+                if (dao.rules().none { row.packageName in packagesOf(it) }) {
+                    toggleApp(app, InstalledApp(row.packageName, row.label), enabled = true, role = row.role)
+                }
+                val mine = dao.rules().filter { row.packageName in packagesOf(it) }
+                onOpenRule?.invoke(mine.singleOrNull()?.id)
+            }
+        },
         showBack = showBack,
         onBack = onBack,
         doneLabel = if (onDone != null) stringResource(R.string.onboard_apps_next) else null,
@@ -298,6 +328,7 @@ fun RulesScreen(onBack: () -> Unit, onEdit: (String?) -> Unit) {
     val rules by app.container.db.dao().observeRules().collectAsState(emptyList())
     val sorted = remember(rules) { rules.sortedByDescending { it.priority } }
     val incompatibleById = remember(rules) { findIncompatibleRegexRules(rules) }
+    val apps by app.container.db.dao().observeApps().collectAsState(emptyList())
     Column(Modifier.fillMaxSize().background(colors.paper).padding(horizontal = NbSpacing.screenHorizontal)) {
         NbTopBar(title = stringResource(R.string.rules_title), onBack = onBack)
         Spacer(Modifier.height(NbSpacing.xs))
@@ -326,12 +357,20 @@ fun RulesScreen(onBack: () -> Unit, onEdit: (String?) -> Unit) {
                             Spacer(Modifier.width(NbSpacing.md))
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    rule.name,
+                                    ruleTitle(rule, apps),
                                     color = if (rule.enabled) colors.ink else colors.ink3,
                                     style = MaterialTheme.typography.bodyLarge,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                val core = remember(rule) { rule.toCoreOrNull(CoreJson) }
+                                if (core != null) {
+                                    Text(
+                                        ruleSummary(core),
+                                        color = colors.ink3,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
                                 if (hasIncompatibleRegex) {
                                     Spacer(Modifier.height(NbSpacing.xs))
                                     NbChip(stringResource(R.string.rules_incompatible_badge), Tone.Danger)
@@ -349,13 +388,63 @@ fun RulesScreen(onBack: () -> Unit, onEdit: (String?) -> Unit) {
             }
         }
         Spacer(Modifier.height(NbSpacing.sm))
-        NbButton(stringResource(R.string.rules_add), icon = Icons.Filled.Add) { onEdit(null) }
+        TextLink(stringResource(R.string.rules_add)) { onEdit(null) }
         Spacer(Modifier.height(NbSpacing.lg))
     }
 }
 
+/** The automatic "all of {app}" name stops being true once words are set, so show the app's name instead. */
+@Composable
+private fun ruleTitle(rule: RuleEntity, apps: List<AppSelectionEntity>): String {
+    val label = packagesOf(rule).singleOrNull()?.let { pkg -> apps.firstOrNull { it.packageName == pkg }?.label }
+    return if (label != null && rule.name == stringResource(R.string.rules_whole_app, label)) label else rule.name
+}
+
+/** Shows the easy settings when they can represent the rule, and the expert editor otherwise. */
 @Composable
 fun RuleEditScreen(id: String?, onBack: () -> Unit) {
+    val app = LocalContext.current.applicationContext as NotiBridgeApp
+    val scope = rememberCoroutineScope()
+    val dao = app.container.db.dao()
+    val destinations by dao.observeDestinations().collectAsState(emptyList())
+    val apps by dao.observeApps().collectAsState(emptyList())
+    var expert by rememberSaveable(id) { mutableStateOf(id == null) }
+    var ruleJson by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(id) {
+        if (id == null || ruleJson != null) return@LaunchedEffect
+        val rule = dao.rule(id)?.toCoreOrNull(CoreJson)
+        if (rule == null || SimpleFilter.fromMatch(rule.match) == null || validateRuleRegexes(rule) != null) expert = true
+        ruleJson = rule?.let { CoreJson.encodeToString(Rule.serializer(), it) }
+    }
+    val rule = remember(ruleJson) { ruleJson?.let { CoreJson.decodeFromString(Rule.serializer(), it) } }
+    val filter = remember(rule) { rule?.let { SimpleFilter.fromMatch(it.match) } }
+    when {
+        expert -> ExpertRuleScreen(id, rule, onBack)
+        rule != null && filter != null -> EasyRuleScreen(
+            rule = rule,
+            filter = filter,
+            title = ruleTitle(rule.toEntity(), apps),
+            destinations = destinations,
+            recent = app.container.recent,
+            onSave = { saved ->
+                scope.launch {
+                    saveEasyRule(app, saved)
+                    onBack()
+                }
+            },
+            onExpert = { draft ->
+                ruleJson = CoreJson.encodeToString(Rule.serializer(), draft)
+                expert = true
+            },
+            onBack = onBack,
+        )
+        else -> Box(Modifier.fillMaxSize().background(LocalNbColors.current.paper))
+    }
+}
+
+/** Every rule option. [draft] carries unsaved changes over from the easy settings. */
+@Composable
+private fun ExpertRuleScreen(id: String?, draft: Rule?, onBack: () -> Unit) {
     val colors = LocalNbColors.current
     val context = LocalContext.current
     val app = context.applicationContext as NotiBridgeApp
@@ -382,10 +471,9 @@ fun RuleEditScreen(id: String?, onBack: () -> Unit) {
     var testing by remember(id) { mutableStateOf(false) }
     var testJob by remember(id) { mutableStateOf<Job?>(null) }
     var askDelete by remember { mutableStateOf(false) }
-    LaunchedEffect(id) {
+    LaunchedEffect(id, draft) {
         if (id != null && !loaded) {
-            val entity = app.container.db.dao().rule(id) ?: return@LaunchedEffect
-            val rule = entity.toCoreOrNull(CoreJson) ?: return@LaunchedEffect
+            val rule = draft ?: return@LaunchedEffect
             name = rule.name
             enabled = rule.enabled
             priority = rule.priority.toString()
@@ -415,9 +503,9 @@ fun RuleEditScreen(id: String?, onBack: () -> Unit) {
             .verticalScroll(rememberScrollState())
             .padding(horizontal = NbSpacing.screenHorizontal),
     ) {
-        NbTopBar(title = stringResource(R.string.rules_title), onBack = onBack)
+        NbTopBar(title = stringResource(R.string.rules_expert_title), onBack = onBack)
         Spacer(Modifier.height(NbSpacing.xs))
-        HelpLine(stringResource(R.string.rules_lead))
+        HelpLine(stringResource(R.string.rules_expert_lead))
         Spacer(Modifier.height(NbSpacing.lg))
         NbField(name, { name = it }, stringResource(R.string.rules_name))
         NbSwitchRow(stringResource(R.string.rules_enabled), checked = enabled, onCheckedChange = { enabled = it })
@@ -707,7 +795,7 @@ private fun draftRule(
     )
 }
 
-private fun Rule.toEntity(): RuleEntity = RuleEntity(
+internal fun Rule.toEntity(): RuleEntity = RuleEntity(
     id = id,
     name = name,
     enabled = enabled,
@@ -728,7 +816,7 @@ private fun Rule.toEntity(): RuleEntity = RuleEntity(
     stopOnMatch = stopOnMatch,
 )
 
-private fun packagesOf(rule: RuleEntity): List<String> = try {
+internal fun packagesOf(rule: RuleEntity): List<String> = try {
     CoreJson.decodeFromString(ListSerializer(String.serializer()), rule.scopePackages)
 } catch (_: Exception) {
     emptyList()

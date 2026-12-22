@@ -162,7 +162,10 @@ private fun BridgeRoot() {
                     onOpen = { stack.add(Screen.ActivityDetail(it)) },
                 )
                 is Screen.ActivityDetail -> ActivityDetailScreen(current.id, onBack = popBack)
-                Screen.Apps -> AppsScreen(onBack = popBack)
+                Screen.Apps -> AppsScreen(
+                    onBack = popBack,
+                    onOpenRule = { stack.add(if (it == null) Screen.Rules else Screen.RuleEdit(it)) },
+                )
                 Screen.Rules -> RulesScreen(
                     onBack = popBack,
                     onEdit = { stack.add(Screen.RuleEdit(it)) },

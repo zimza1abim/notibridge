@@ -24,6 +24,7 @@ import app.notibridge.storage.BridgeDao
 import app.notibridge.storage.DeliveryEntity
 import app.notibridge.storage.DestinationEntity
 import app.notibridge.storage.EventEntity
+import app.notibridge.storage.RuleEntity
 import app.notibridge.storage.SecretBox
 import app.notibridge.storage.SettingsStore
 import kotlinx.coroutines.CancellationException
@@ -392,7 +393,7 @@ class Deliverer(
         val maskedFlag = if (hasDeliveryBody) delivery.masked else event.masked
         val truncatedFlag = if (hasDeliveryBody) delivery.truncated else event.truncated
         val ruleRow = dao.rule(delivery.ruleId)
-        val maskMeta = ruleRow?.otpPolicy == "mask" || (ruleRow == null && maskedFlag)
+        val maskMeta = hidesCodes(ruleRow, maskedFlag)
         val otpContext = "${event.title}\n${event.sender}\n$stored"
         val effectiveTitle = if (maskMeta) OtpMasker.mask(event.title, otpContext) else event.title
         val effectiveSender = if (maskMeta) OtpMasker.mask(event.sender, otpContext) else event.sender
@@ -512,3 +513,7 @@ class DeliveryWorker(
         }
     }
 }
+
+/** Whether codes in the title and sender are hidden when sending. The activity screen uses it to show the same text. */
+internal fun hidesCodes(rule: RuleEntity?, masked: Boolean): Boolean =
+    rule?.otpPolicy == "mask" || (rule == null && masked)
